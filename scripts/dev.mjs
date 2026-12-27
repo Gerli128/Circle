@@ -1,3 +1,4 @@
+import photo from '../api/rpc/circle_apply.mjs'
 import { createServer } from 'node:http'
 import { createServer as createVite, loadEnv } from 'vite'
 import session from '../api/session.mjs'
@@ -11,6 +12,7 @@ const port = Number(process.env.PORT ?? 3000)
 const server = createServer()
 const vite = await createVite({ server: { middlewareMode: true, hmr: { server } } })
 server.on('request', (req, res) => {
+  if (req.url?.split('?')[0] === '/api/rpc/circle_apply') return void photo(req,res)
   if (req.url?.split('?')[0] === '/api/session') return void session(req, res)
   res.setHeader('X-Content-Type-Options', 'nosniff')
   res.setHeader('Referrer-Policy', 'no-referrer')

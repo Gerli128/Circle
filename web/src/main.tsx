@@ -33,14 +33,18 @@ async function sessionRequest(action: string, input: Record<string, string> = {}
   return navigator.locks ? navigator.locks.request('circle-session', request) : request()
 }
 
+function rpcMessage(code = '', detail?: string) {
+  return code === 'PT409' ? 'Someone else saved changes. Copy any edits you need, then cancel and reopen the record.'
+      : code === '23505' ? 'That student ID or relationship is already in use.'
+      : ['23502', '23503', '23514', '22P02', '22003'].includes(code) ? 'A value or reference is invalid. Check the form and try again.'
+      : code?.startsWith('PT4') && detail ? detail : 'Circle could not complete the request. Try again.'
+}
+
 async function rpc<T>(name: string, args = {}): Promise<T> {
   if (!client) throw new Error('Circle is not configured.')
   const { data, error } = await client.rpc(name, args)
   if (error) {
-    const message = error.code === 'PT409' ? 'Someone else saved changes. Copy any edits you need, then cancel and reopen the record.'
-      : error.code === '23505' ? 'That student ID or relationship is already in use.'
-      : ['23502', '23503', '23514', '22P02', '22003'].includes(error.code) ? 'A value or reference is invalid. Check the form and try again.'
-      : error.code?.startsWith('PT4') ? error.message : 'Circle could not complete the request. Try again.'
+    const message = rpcMessage(error.code,error.message)
     throw Object.assign(new Error(message), { code: error.code })
   }
   return data as T
@@ -122,19 +126,31 @@ function Directory({ role, userId, checkAccess }: { role: Role; userId: string; 
         }
         return photos.get(key)
       },
-      async uploadPhoto(blob: Blob) {
-        const key = `${userId}/${crypto.randomUUID()}.jpg`
-        const bytes = await blob.arrayBuffer()
-        const { error } = await supabase.storage.from('circle-photos').upload(key, bytes, {
-          contentType: 'image/jpeg', upsert: false,
-        })
-        if (error) throw new Error('The photo could not be uploaded.')
-        return key
-      },
-      async apply(expected_revision: string, changes: unknown) {
+      async apply(expected_revision: string, changes: {people: unknown[]}, photo?: Blob) {
         let committed: string
         try {
-          committed = await rpc<string>('circle_apply', { expected_revision, changes })
+          if (photo) {
+            if (changes.people.length !== 1) throw new Error('Choose one profile for the photo.')
+            const data = await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader()
+              reader.onload = () => resolve(String(reader.result).split(',')[1])
+              reader.onerror = reject
+              reader.readAsDataURL(photo)
+            })
+            const response = await fetch('/api/rpc/circle_apply', {
+              method: 'POST',
+              headers: { Authorization: 'Bearer '+session?.accessToken, 'Content-Type': 'application/json' },
+              body: JSON.stringify({profile: changes.people[0], revision: expected_revision, image: data}),
+            })
+            const result = await response.json()
+            if (!response.ok) {
+              const message = result.code === 'UPLOAD' ? 'The photo could not be uploaded.'
+                : result.code === 'UNKNOWN' ? 'Save status unknown. Check the latest profile before retrying.'
+                : rpcMessage(result.code)
+              throw new Error(message + (result.cleanupPending ? ' Private photo cleanup could not be confirmed.' : ''))
+            }
+            committed = result.revision
+          } else committed = await rpc<string>('circle_apply', { expected_revision, changes })
         } catch (error) {
           void reload()
           throw error

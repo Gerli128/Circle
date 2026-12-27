@@ -12,7 +12,6 @@ export function mountDirectory({
   userId,
   apply,
   getPhoto,
-  uploadPhoto,
   report,
 }) {
   const $ = (id) => document.getElementById(id)
@@ -1401,20 +1400,18 @@ export function mountDirectory({
           status.textContent = 'Wait for the preview or choose a valid photo.'
           return
         }
-        editor.inert = true
-        status.textContent = 'Uploading photo…'
-        try {
-          x.photoKey = await uploadPhoto(resized)
-        } catch (error) {
-          status.textContent = error.message
-          return
-        } finally {
-          editor.inert = false
-        }
-        if (!editor.isConnected || !modal.open) return
+        // Force a diff for photo-only edits. The server replaces this marker with a fresh key.
+        x.photoKey = 'pending'
       }
       status.textContent = 'Saving…'
-      await save([...people.filter((y) => y !== p), x], links, x.id)
+      await save(
+        [...people.filter((y) => y !== p), x],
+        links,
+        x.id,
+        false,
+        [],
+        resized,
+      )
       status.textContent = ''
     }
   }
@@ -1801,6 +1798,7 @@ export function mountDirectory({
     id,
     tableSaved = false,
     notes = [],
+    photo,
   ) {
     if (!canEdit || saving || closed) return
     const changes = directoryChanges(
@@ -1821,7 +1819,7 @@ export function mountDirectory({
     modal.inert = true
     report('Saving…')
     try {
-      const committed = await apply(revision, changes)
+      const committed = await apply(revision, changes, photo)
       if (closed) return
       if (!pending || BigInt(committed.revision) >= BigInt(pending.revision))
         pending = committed

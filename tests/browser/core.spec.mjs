@@ -71,13 +71,10 @@ async function open(page, role = 'editor') {
       userId: 'me',
       report: (message) =>
         (document.querySelector('.sync-line').textContent = message),
-      apply: async (rev, changes) => {
+      apply: async (rev, changes, photo) => {
+        if (photo) window.photoSize = (await createImageBitmap(photo)).width
         calls.push({ rev, changes })
         throw Error('Stale draft')
-      },
-      uploadPhoto: async (blob) => {
-        window.photoSize = (await createImageBitmap(blob)).width
-        return 'private.jpg'
       },
     })
     directory.receive(snapshot)

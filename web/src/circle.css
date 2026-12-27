@@ -874,3 +874,55 @@ dialog [role='alert'] {
   text-align: left;
   margin-block: 12px;
 }
+
+#root:has(.cards-view) {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+}
+#root > .cards-view {
+  flex: 1;
+  height: auto;
+  width: min(1180px, 94%);
+}
+#root:has(.cards-view) > header {
+  flex-shrink: 0;
+}
+.compare-field.differs {
+  background: #19251f;
+  box-shadow: inset 2px 0 #a8d7a4;
+  padding-left: 8px;
+}
+#rowErrors {
+  color: #ffad9d;
+  white-space: pre-line;
+  max-height: 22vh;
+  overflow: auto;
+}
+#editorStatus:empty {
+  display: none;
+}
+#preview .avatar {
+  width: 90px;
+  height: 90px;
+}
+.directory-note details,
+dialog .fields {
+  overflow-wrap: anywhere;
+}
+.filter-panel {
+  max-height: 55dvh;
+  overflow: auto;
+}
+.compare-picker {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.compare-picker select {
+  width: 100%;
+}
+.compare-picker label {
+  min-width: 0;
+}

@@ -38,19 +38,29 @@ export async function importPlan(db, source) {
     for (const { id, person_id, note_text } of source.notes) {
       await db.query('insert into public.person_notes(id,person_id,note_text) values ($1,$2,$3)', [id, person_id, note_text])
     }
+    const byPair = new Map()
     for (const { id, row, raw } of source.relationships) {
-      await db.query(`insert into public.relationships select
-        r.id,r.person_a_id,r.person_b_id,r.relationship_type,r.closeness,r.description
-        from jsonb_populate_record(null::public.relationships,$1::jsonb) r`, [JSON.stringify(row)])
       await db.query(`insert into circle_private.legacy_sources values ('relationship',$1,$2,$3,$4)`,
         [raw.id, id, batchId, JSON.stringify(raw)])
+      if (['Roommates', 'Classmates'].includes(row.relationship_type)) continue
+      const key = row.person_a_id + '/' + row.person_b_id
+      if (!byPair.has(key)) byPair.set(key, [])
+      byPair.get(key).push(row)
+    }
+    for (const candidates of byPair.values()) {
+      candidates.sort((a, b) => Number(a.relationship_type === 'Conflict') - Number(b.relationship_type === 'Conflict') ||
+        b.closeness - a.closeness || a.id.localeCompare(b.id))
+      const row = { ...candidates[0], tags: [...new Set(candidates.map(item => item.relationship_type))].sort() }
+      await db.query(`insert into public.relationships(id,person_a_id,person_b_id,relationship_type,closeness,description,tags)
+        select r.id,r.person_a_id,r.person_b_id,r.relationship_type,r.closeness,r.description,r.tags
+        from jsonb_populate_record(null::public.relationships,$1::jsonb) r`, [JSON.stringify(row)])
     }
     const counts = (await db.query(`select (select count(*)::int from public.people) as people,
       (select count(*)::int from public.person_notes) as notes,
       (select count(*)::int from public.relationships) as relationships,
       (select count(*)::int from circle_private.legacy_sources where batch_id=$1) as original`, [batchId])).rows[0]
     if (counts.people !== source.people.length || counts.notes !== source.notes.length ||
-        counts.relationships !== source.relationships.length || counts.original !== counts.people + counts.relationships) {
+        counts.relationships !== byPair.size || counts.original !== source.people.length + source.relationships.length) {
       throw new Error('Migrated rows did not match the source counts.')
     }
     const revision = (await db.query('update public.circle_revision set revision=revision+1 where singleton returning revision')).rows[0].revision

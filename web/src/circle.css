@@ -1029,3 +1029,64 @@ dialog .fields {
 .network-shell.pending canvas {
   visibility: hidden;
 }
+
+.circle-help { max-width: 800px; line-height: 1.6; margin: 0 auto 2rem; }
+.circle-help nav { gap: .8rem; flex-wrap: wrap; }
+.circle-help a { color: var(--accent); }
+.circle-help section { padding: 12px 0; border-bottom: 1px solid #303638; }
+.circle-help code { color: #a8e9da; overflow-wrap: anywhere; }
+.circle-help li { margin: .35rem 0; }
+.circle-help section:target { scroll-margin-top: 1rem; }
+.search-counts div { display: flex; justify-content: space-between; gap: 1rem; padding: .45rem 0; border-bottom: 1px solid #303638; }
+.search-counts dd { margin: 0; }
+.search-connections { list-style: none; padding: 0; }
+.search-connections li { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .5rem; }
+#commandStatus button { display: block; margin-top: .45rem; }
+.network-guide { color: #aab8bc; font-size: .85rem; margin: .4rem 0 .8rem; }
+.network-mode, #groupPicker, #mutualPicker, #degree, .group-members label { display: flex; align-items: center; gap: .5rem; margin: 0; }
+.network-mode { flex-wrap: wrap; }
+#groupPicker select, #mutualPicker select { max-width: min(55vw, 18rem); }
+#degree input, .group-members input { width: auto; }
+.network-map {
+  position: relative;
+  min-height: 185px;
+  max-height: min(62dvh, 780px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  border: 1px solid #303638;
+  border-radius: 14px;
+  background: #101719;
+  scrollbar-gutter: stable;
+}
+.network-map > canvas { position: relative; display: block; z-index: 1; pointer-events: none; }
+.network-zones { position: absolute; inset: 0; }
+.network-zone { position: absolute; inset-inline: 10px; border: 1px solid color-mix(in srgb, var(--zone-color) 35%, #243036);
+  border-radius: 10px; background: color-mix(in srgb, var(--zone-color) 10%, #101719); }
+.network-zone h3 { color: var(--zone-color); font-size: .78rem; margin: 9px 11px; }
+.network-zone button {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  max-width: min(128px, 42%);
+  padding: 5px 9px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-color: var(--zone-color);
+  background: #162024;
+  font-size: .82rem;
+}
+.network-zone button:is(.network-selected, .network-match) { border-width: 2px; color: #fff; background: #263d40; }
+.network-zone button:focus-visible, .network-map:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.group-members { max-height: 14rem; overflow: auto; margin-top: .5rem; }
+.group-members label { padding: .25rem; }
+.group-members label[hidden], #groupPicker[hidden], #mutualPicker[hidden], #degree[hidden], #labelSwitch[hidden] { display: none; }
+.group-members input { flex: 0 0 auto; }
+#groupForm fieldset { border: 1px solid #303638; border-radius: 10px; margin: 0 0 1rem; min-width: 0; }
+@media (max-width: 620px) {
+  .graph-panel label { display: block; max-width: 100%; }
+  .graph-panel select { max-width: 100%; }
+  .network-zone button { font-size: .78rem; }
+  .compare-scroll { max-width: 100%; }
+}
+.signin-help { max-width: min(380px, 92vw); margin: 16px auto; color: #aab8bc; font-size: .88rem; }
+#gate p { color: #aab8bc; line-height: 1.5; }

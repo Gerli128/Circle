@@ -443,3 +443,59 @@ test('exact comparison and filtered spreadsheet transactions across two sessions
     await button(page, 'Cancel').click()
   })
 })
+
+test('aliases, optional tags and overlapping manual groups persist between signed-in browsers', async ({ browser }) => {
+  await disposable(browser, async ({ member, ids, marker, db }) => {
+    const editor = await member('editor')
+    const second = await member('editor')
+    await second.setViewportSize({ width: 390, height: 820 })
+    const firstName = 'Fictional Alex ' + marker
+    const secondName = 'Fictional Sam ' + marker
+    const nickname = 'Lex ' + marker
+    const groupName = 'Board games ' + marker
+    const alternateGroup = 'Bike club ' + marker
+    try {
+      await command(editor, `/add #name: ${firstName} #id: ${ids[0]} #nicknames: ${nickname} #room: A-253 #country: Japan #year: 2025`)
+      await command(editor, `/add #name: ${secondName} #id: ${ids[1]} #room: A-253`)
+      await command(editor, `/update ${nickname} #relationship: ${ids[1]} #closeness: 4 #tags: Chess, Music #note: Fictional observation`)
+      const search = second.getByLabel('Search or command')
+      await search.fill(nickname)
+      await expect(second.getByRole('button', { name: 'Open full profile' })).toBeVisible({ timeout: 20000 })
+      await search.fill(`Who is ${nickname} roommates with?`)
+      await expect(second.locator('.result-row')).toContainText(secondName)
+      await search.fill(`Show ${nickname}'s close friends`)
+      await expect(second.locator('.result-row')).toContainText(secondName)
+
+      await button(editor, 'Network').click()
+      for (const [name, chosen] of [[groupName, [firstName, secondName]], [alternateGroup, [firstName]]]) {
+        await button(editor, '＋ Group').click()
+        await editor.getByLabel('Group name').fill(name)
+        for (const person of chosen) await editor.getByLabel(new RegExp(person)).check()
+        await saveFrom(editor, button(editor, 'Save group'))
+      }
+      await button(second, 'Network').click()
+      await second.getByLabel('Network view').selectOption('group')
+      const groupSelect = second.getByLabel('Choose group')
+      await expect(groupSelect.locator('option')).toContainText([alternateGroup + ' · Manual', groupName + ' · Manual'], { timeout: 20000 })
+      await groupSelect.selectOption({ label: groupName + ' · Manual' })
+      await expect(second.locator('.graph-info [role=status]')).toContainText('2 people')
+      await expect(second.locator('.network-map').getByRole('button', { name: firstName })).toBeVisible()
+      expect(await second.evaluate(() => document.body.scrollWidth <= innerWidth)).toBe(true)
+      await button(second, 'Edit group').click()
+      const updatedName = 'Games and chess ' + marker
+      await second.getByLabel('Group name').fill(updatedName)
+      await saveFrom(second, button(second, 'Save group'))
+      await expect(editor.getByLabel('Choose group').locator('option', { hasText: updatedName })).toHaveCount(1, { timeout: 20000 })
+
+      await button(second, 'Cards').click()
+      await openById(second, ids[0])
+      await expect(second.locator('dialog')).toContainText('Fictional observation')
+      await expect(second.locator('dialog')).toContainText('Chess, Music')
+      await button(second, 'Edit profile').click()
+      await second.getByLabel('Nicknames').fill(nickname + ', Other Alias')
+      await saveFrom(second, button(second, 'Save profile'))
+    } finally {
+      await db.query('delete from public.circle_groups where name like $1', ['%' + marker])
+    }
+  })
+})

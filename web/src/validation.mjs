@@ -1,3 +1,5 @@
+import { labels, normalize } from './social.mjs'
+
 const limits = {
   name: 240,
   cn: 240,
@@ -34,6 +36,8 @@ export function validateRows(rows, untouched = []) {
         error(key + ' exceeds ' + max + ' characters')
       if (value.includes('\0')) error(key + ' contains an invalid character')
     }
+    if (labels(p.nicknames).length > 20 || labels(p.nicknames).some(alias => [...alias].length > 80 || /[\p{Cc}]/u.test(alias)))
+      error('Enter up to 20 nicknames, separated by commas, with at most 80 characters each')
     if (p.birthYear && (!/^\d{4}$/.test(p.birthYear) || p.birthYear === '0000'))
       error('Birth year must be 0001–9999')
     if (p.birthday) {
@@ -53,9 +57,7 @@ export function exactPeople(people, selector) {
   return ids.length
     ? ids
     : people.filter((p) =>
-        [p.name, p.cn].some(
-          (v) => v?.trim().toLowerCase() === key.toLowerCase(),
-        ),
+        [p.name, p.cn, ...labels(p.nicknames)].some((v) => normalize(v) === normalize(key)),
       )
 }
 

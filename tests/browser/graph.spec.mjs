@@ -17,27 +17,37 @@ test.use({
 async function open(page, count = 20) {
   await mount(page, server, fixture(count))
   await page.click('[data-view=Network]')
+  await expect(page.locator('.network-map')).toBeVisible()
+}
+async function threeD(page) {
+  await page.getByRole('button', { name: '3D', exact: true }).click()
   await expect(page.locator('.loading')).toBeHidden({ timeout: 15000 })
   await expect(page.locator('.network-shell')).toBeVisible()
 }
-test('search, direct and component views, labels, updates and reset', async ({
+test('2D overview, full network, direct and second-degree views, filters and updates', async ({
   page,
 }) => {
   await open(page)
   const status = page.locator('.graph-info span')
+  await expect(page.getByText('Suggested friendship groups')).toBeVisible()
+  await expect(page.locator('.network-zone h3').first()).toContainText('Suggested group')
+  await page.getByLabel('Network view').selectOption('full')
   await expect(status).toContainText('20 people · 35 connections')
   const search = page.getByLabel('Find a person')
   await search.fill('00000')
   await search.press('Enter')
   await expect(status).toContainText('3 people')
-  await page.click('#group')
-  await expect(status).toContainText('19 people')
+  await page.getByLabel('Include second degree').check()
+  await expect(status).toContainText('5 people')
+  await page.getByLabel('Mutual connections with').selectOption('fixture-1')
+  await expect(status).toContainText('3 people')
+  await page.getByLabel('Mutual connections with').selectOption('')
   await page.click('#filters')
   await page.getByLabel('Relationship type').selectOption('Friends')
-  await page.getByLabel('Minimum strength').selectOption('5')
-  await page.getByLabel('Labels', { exact: true }).uncheck()
+  await page.getByLabel('Minimum closeness').selectOption('5')
   await expect(status).toContainText('No matching')
-  await page.click('#reset')
+  await page.getByRole('button', { name: 'Reset filters' }).click()
+  await page.getByLabel('Network view').selectOption('full')
   await expect(status).toContainText('20 people')
   await page.evaluate(() =>
     directory.receive({ ...snapshot, revision: '2', relationships: [] }),
@@ -62,10 +72,11 @@ test('viewer can inspect an isolate without WebGL', async ({ page }) => {
   })
   await mount(page, server, fixture(20), 'viewer')
   await page.click('[data-view=Network]')
+  await page.getByRole('button', { name: '3D', exact: true }).click()
   await expect(page.getByText(/3D unavailable/)).toBeVisible()
   await expect(page.locator('#addLink')).toHaveCount(0)
-  await page.getByText(/00019/).click()
-  await page.click('#open')
+  await page.getByLabel('Network view').selectOption('full')
+  await page.locator('.network-map').getByRole('button', { name: 'Zia B.' }).click()
   await expect(page.locator('dialog')).toContainText('Zia B.')
   await expect(page.locator('[data-action=connect]')).toHaveCount(0)
 })
@@ -91,7 +102,13 @@ test('rotate, pan, zoom, fit and release contexts across navigation', async ({
   test.setTimeout(60000)
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await open(page)
-  const canvas = page.locator('canvas').first()
+  await page.getByLabel('Network view').selectOption('full')
+  await threeD(page)
+  await page.click('#filters')
+  await page.getByLabel('Labels', { exact: true }).uncheck()
+  await page.getByLabel('Labels', { exact: true }).check()
+  await page.click('#filters')
+  const canvas = page.locator('.network-shell canvas').first()
   await canvas.hover({ position: { x: 50, y: 55 } })
   let before = await projection(page)
   for (const button of ['left', 'right']) {
@@ -118,7 +135,8 @@ test('rotate, pan, zoom, fit and release contexts across navigation', async ({
     await handle.dispose()
     await page.click('[data-view=Table]')
     await page.click('[data-view=Network]')
-    await expect(page.locator('.loading')).toBeHidden()
+    await page.getByLabel('Network view').selectOption('full')
+    await threeD(page)
   }
 })
 
@@ -134,13 +152,13 @@ test.describe('touch exploration', () => {
   }) => {
     test.setTimeout(60000)
     await open(page, 1)
-    const canvas = page.locator('canvas').first()
+    await page.getByLabel('Network view').selectOption('full')
+    await threeD(page)
+    const canvas = page.locator('.network-shell canvas').first()
     await paint(page)
     await canvas.tap()
-    await page.tap('#open')
     await expect(page.locator('dialog')).toContainText('Mira A.')
     await page.locator('dialog [data-action=close]').tap()
-    await page.click('#reset')
     await page.evaluate(
       (data) => directory.receive({ ...data, revision: '2' }),
       fixture(12),
@@ -195,16 +213,11 @@ test('a relationship draft keeps its revision across a newer snapshot', async ({
   await page.click('#addLink')
   const form = page.locator('#connection')
   await form.locator('[name=b]').selectOption('fixture-0')
-  for (const b of ['fixture-0', 'fixture-1']) {
-    await form.locator('[name=b]').selectOption(b)
-    const alert = page.waitForEvent('dialog').then(async (d) => {
-      const message = d.message()
-      await d.accept()
-      return message
-    })
-    await form.locator('button.primary').click()
-    expect(await alert).toContain('Choose two different people')
-  }
+  await form.locator('button.primary').click()
+  await expect(form.locator('[role=alert]')).toContainText('Choose two different people')
+  await form.locator('[name=b]').selectOption('fixture-1')
+  await form.locator('button.primary').click()
+  await expect(form.locator('[role=alert]')).toContainText('This pair already has a connection')
   await page.locator('dialog [data-action=close]').click()
   await page.fill('[type=search]', '00000')
   await page.press('[type=search]', 'Enter')
@@ -215,7 +228,7 @@ test('a relationship draft keeps its revision across a newer snapshot', async ({
     directory.receive({ ...snapshot, revision: '2', relationships: [] }),
   )
   await form.locator('button.primary').click()
-  await expect(page.locator('dialog [role=alert]')).toContainText(
+  await expect(page.locator('dialog [data-save-error]')).toContainText(
     'Stale revision',
   )
   await expect(form.locator('[name=level]')).toHaveValue('5')

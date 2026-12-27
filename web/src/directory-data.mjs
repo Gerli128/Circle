@@ -1,3 +1,5 @@
+import { labels } from './social.mjs'
+
 export const profileFields = {
   name: 'english_name',
   cn: 'chinese_name',
@@ -18,6 +20,7 @@ export function toProfile(person, administrator) {
   return {
     id: person.id,
     ...row,
+    nicknames: labels(person.nicknames).join(', '),
     birth_year: person.birthYear || null,
     birthday_month: month || null,
     birthday_day: day || null,
@@ -41,6 +44,7 @@ export function fromSnapshot(snapshot) {
       return {
         id: row.id,
         ...Object.fromEntries(Object.entries(profileFields).map(([key, column]) => [key, row[column] ?? ''])),
+        nicknames: (row.nicknames ?? []).join(', '),
         birthday,
         birthYear: row.birth_year == null ? '' : String(row.birth_year).padStart(4, '0'),
         photoKey: row.photo_key,
@@ -53,10 +57,14 @@ export function fromSnapshot(snapshot) {
       id: row.id,
       a: row.person_a_id,
       b: row.person_b_id,
-      type: row.relationship_type,
+      tags: row.tags ?? (row.relationship_type ? [row.relationship_type] : []),
+      type: row.relationship_type ?? row.tags?.[0] ?? 'Recorded',
       level: String(row.closeness),
       description: row.description ?? '',
       author: row.author_id,
+    })),
+    groups: (snapshot.groups ?? []).map(row => ({
+      id: row.id, name: row.name, description: row.description ?? '', members: row.member_ids,
     })),
   }
 }
@@ -68,7 +76,8 @@ export function displayName(person) {
 function relationship(link) {
   const [person_a_id, person_b_id] = [link.a, link.b].sort()
   return {
-    id: link.id, person_a_id, person_b_id, relationship_type: link.type,
+    id: link.id, person_a_id, person_b_id,
+    ...(link.tags ? { tags: labels(link.tags.join(',')).join(', ') } : { relationship_type: link.type }),
     closeness: link.level, description: link.description || null,
   }
 }
@@ -95,5 +104,10 @@ export function directoryChanges(current, next, administrator, noteChanges = [])
       notes.push({ operation: 'upsert', id: crypto.randomUUID(), person_id: row.id, note_text: row.newNote.trim() })
     }
   }
-  return { people, notes, relationships }
+  const groupRow = (group) => ({
+    id: group.id, name: group.name.trim(), description: group.description.trim() || null,
+    member_ids: [...group.members].sort().join(','),
+  })
+  const groups = diff((current.groups ?? []).map(groupRow), (next.groups ?? []).map(groupRow))
+  return { people, notes, relationships, ...(groups.length ? { groups } : {}) }
 }

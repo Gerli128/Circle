@@ -8,10 +8,11 @@ type Session = { accessToken: string; expiresAt: number; userId: string }
 type Role = 'administrator' | 'editor' | 'viewer'
 type Access = { role: Role | null; unlocked: boolean }
 type Account = { user_id: string; email: string; role: Role | null; status: 'active' | 'disabled' | null }
-type Snapshot = { revision: string; people: unknown[]; notes: unknown[]; relationships: unknown[] }
+type Snapshot = { revision: string; people: unknown[]; notes: unknown[]; relationships: unknown[]; groups?: unknown[] }
 
 const url = import.meta.env.VITE_SUPABASE_URL
 const publishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY
+const usernameMode = import.meta.env.VITE_CIRCLE_DAILY_LOGIN === 'true'
 let session: Session | null = null
 const client = url && publishableKey ? createClient(url, publishableKey, {
   accessToken: async () => session?.accessToken ?? null,
@@ -35,7 +36,7 @@ async function sessionRequest(action: string, input: Record<string, string> = {}
 
 function rpcMessage(code = '', detail?: string) {
   return code === 'PT409' ? 'Someone else saved changes. Copy any edits you need, then cancel and reopen the record.'
-      : code === '23505' ? 'That student ID or relationship is already in use.'
+      : code === '23505' ? 'That student ID, pair or group name is already in use.'
       : ['23502', '23503', '23514', '22P02', '22003'].includes(code) ? 'A value or reference is invalid. Check the form and try again.'
       : code?.startsWith('PT4') && detail ? detail : 'Circle could not complete the request. Try again.'
 }
@@ -300,11 +301,12 @@ function App() {
   async function signIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const form = event.currentTarget
-    const { email, password } = Object.fromEntries(new FormData(form))
+    const input = new FormData(form)
     setBusy(true)
     setNotice('')
     try {
-      setSession(await sessionRequest('login', { email: String(email), password: String(password) }))
+      const key = usernameMode ? 'username' : 'email'
+      setSession(await sessionRequest('login', { [key]: String(input.get(key)), password: String(input.get('password')) }))
       form.reset()
       await checkAccess()
     } catch (error) {
@@ -357,10 +359,17 @@ function App() {
       accounts && access.role === 'administrator' ? <Accounts close={() => setAccounts(false)} />
         : <Directory role={access.role} userId={current.userId} checkAccess={checkAccess} />
     ) : <main>
-      {!current ? <form id="gate" onSubmit={event => void signIn(event)}>
+      {!current || (usernameMode && !access?.unlocked) ? <form id="gate" onSubmit={event => void signIn(event)}>
         <h1>Sign in to Circle</h1>
-        <label>Email<input name="email" type="email" autoComplete="username" required maxLength={254} /></label>
-        <label>Password<input name="password" type="password" autoComplete="current-password" required maxLength={256} /></label>
+        {usernameMode ? <>
+          <p>Enter your approved username and today’s password. Access renews at midnight in Shanghai.</p>
+          <label>Username<input name="username" autoComplete="username" autoCapitalize="none" required maxLength={32} /></label>
+          <label>Daily password<input name="password" type="password" autoComplete="current-password" required maxLength={256} /></label>
+        </> : <>
+          <label>Email<input name="email" type="email" autoComplete="username" required maxLength={254} /></label>
+          <label>Password<input name="password" type="password" autoComplete="current-password" required maxLength={256} /></label>
+        </>}
+
         <button className="primary" disabled={busy || !client}>{busy ? 'Connecting…' : 'Sign in'}</button>
       </form> : access?.role ? <form id="gate" onSubmit={event => void unlock(event)}>
         <h1>Unlock the directory</h1>
@@ -371,6 +380,9 @@ function App() {
         <p>Ask a Circle administrator to approve your account.</p>
         <button disabled={busy} onClick={() => void checkAccess()}>Check access</button>
       </section>}
+      <details className="signin-help"><summary>Sign-in help</summary><p>Circle accounts are approved by an administrator. {usernameMode
+        ? 'Use the daily password for the current Shanghai date. After too many attempts, wait 15 minutes.'
+        : 'Use the credentials you were given. If Circle prompts for a daily password, use the current Shanghai date.'}</p></details>
     </main>}
   </>
 }

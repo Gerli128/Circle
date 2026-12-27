@@ -1,0 +1,1 @@
+Run against disposable Supabase projects only. The stack suite creates accounts and records, tests backup and restoration into a second project, then clears its fixture to test SQLite import and rollback. Run the browser suite before the stack suite or start with fresh projects for a rerun. See the Phase 1 workflow for the full setup.

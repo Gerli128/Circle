@@ -1,0 +1,308 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, utimes, writeFile } from 'node:fs/promises'
+import { before, after, test } from 'node:test'
+import { resolve, join } from 'node:path'
+import { createClient } from '@supabase/supabase-js'
+import { adminClient, connect, required } from '../../scripts/operations.mjs'
+import { plan, readSources } from '../../scripts/migration-plan.mjs'
+import { importPlan, rollbackImport } from '../../scripts/migrate-sqlite.mjs'
+import { makeBackup, publishBackup, restoreBackup } from '../../scripts/backup.mjs'
+
+const url = required('VITE_SUPABASE_URL')
+const key = required('VITE_SUPABASE_PUBLISHABLE_KEY')
+const origin = required('CIRCLE_ORIGIN')
+for (const address of [url, origin, required('CIRCLE_SUPABASE_RESTORE_URL')]) {
+  assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(new URL(address).hostname),
+    'Use disposable loopback Supabase instances for this test.')
+}
+const admin = adminClient()
+const users = {}
+const personA = randomUUID()
+const personB = randomUUID()
+const note = randomUUID()
+const link = randomUUID()
+const password = 'Fictional-Phase1-only-Test22!'
+let db, revision, photoKey, photoBytes
+const photo = id => `${id}/${randomUUID()}.jpg`
+const options = { auth: { persistSession: false, autoRefreshToken: false } }
+const snapshot = client => client.rpc('circle_snapshot')
+const save = (client, changes, expected = revision) =>
+  client.rpc('circle_apply', { expected_revision: expected, changes })
+
+async function provision(role) {
+  const email = `fictional-${role}-${randomUUID()}@example.com`
+  const { data, error } = await admin.auth.admin.createUser({ email, password, email_confirm: true })
+  assert.ifError(error)
+  if (role !== 'pending') {
+    const result = await admin.from('circle_members').insert({ user_id: data.user.id, role: role === 'other' ? 'editor' : role })
+    assert.ifError(result.error)
+  }
+  const client = createClient(url, key, options)
+  const login = await client.auth.signInWithPassword({ email, password })
+  assert.ifError(login.error)
+  return { client, email, id: data.user.id, token: login.data.session.access_token }
+}
+
+async function successfulSave(client, changes) {
+  const result = await save(client, changes)
+  assert.ifError(result.error)
+  revision = result.data
+}
+
+function awaitNotification(channel, expected, write) {
+  return new Promise((resolveNotification, reject) => {
+    const timer = setTimeout(() => reject(new Error('Timed out waiting for Supabase Realtime.')), 12000)
+    channel.on('postgres_changes', { event:'UPDATE', schema:'public', table:'circle_revision' }, payload => {
+      if (String(payload.new.revision) === expected) {
+        clearTimeout(timer)
+        resolveNotification(payload)
+      }
+    }).subscribe(status => {
+      if (status === 'SUBSCRIBED') {
+        void write().catch(error => { clearTimeout(timer); reject(error) })
+      } else if (status === 'CHANNEL_ERROR') {
+        clearTimeout(timer)
+        reject(new Error('Could not subscribe to Supabase Realtime.'))
+      }
+    })
+  })
+}
+
+before(async () => {
+  db = await connect()
+  const initial = await db.query('select count(*)::int as size from public.people')
+  assert.equal(initial.rows[0].size, 0, 'Start integration tests with an empty disposable directory.')
+  for (const role of ['administrator', 'editor', 'viewer', 'other', 'pending']) users[role] = await provision(role)
+  const first = await snapshot(users.editor.client)
+  assert.ifError(first.error)
+  revision = first.data.revision
+})
+
+after(async () => {
+  for (const { client } of Object.values(users)) {
+    await client.removeAllChannels()
+    client.realtime.disconnect()
+  }
+  if (db) await db.end()
+})
+
+test('authentication, HttpOnly session, origin checks, rotation, logout and signup closure', async () => {
+  const api = (input, extra = {}) => fetch(origin+'/api/session', {
+    method: 'POST', headers: { Origin: origin, 'Content-Type':'application/json', ...extra },
+    body: JSON.stringify(input),
+  })
+  const anonymous = createClient(url, key, options)
+  assert.ok((await anonymous.auth.signUp({ email: 'fictional-closed@example.com', password })).error)
+  assert.ok((await anonymous.from('people').select('*')).error)
+  assert.ok((await snapshot(anonymous)).error)
+  assert.equal((await api({ action: 'login' }, { Origin: 'https://example.com' })).status, 403)
+  assert.equal((await api({ action: 'login', email: users.viewer.email, password: 'incorrect' })).status, 401)
+  const response = await api({ action: 'login', email: users.viewer.email, password })
+  assert.equal(response.status, 200)
+  assert.match(response.headers.get('set-cookie'), /HttpOnly; SameSite=Strict/)
+  const access = await response.json()
+  assert.equal(access.userId, users.viewer.id)
+  assert.equal(Object.hasOwn(access, 'refreshToken'), false)
+  const cookie = response.headers.get('set-cookie').split(';')[0]
+  const refreshed = await api({ action:'refresh' }, { Cookie: cookie })
+  assert.equal(refreshed.status, 200)
+  const rotated = await refreshed.json()
+  const signedOut = await api({ action: 'logout', accessToken: rotated.accessToken }, { Cookie: cookie })
+  assert.equal(signedOut.status, 200)
+  assert.match(signedOut.headers.get('set-cookie'), /Max-Age=0/)
+  const revoked = createClient(url, key, { accessToken: async () => rotated.accessToken })
+  assert.equal((await snapshot(revoked)).error?.code, 'PT403')
+})
+
+test('schema, approval, roles and RLS enforce restrictions in database and storage', async () => {
+  const { editor, viewer, administrator, pending } = users
+  const rls = await db.query(`select relname,relrowsecurity from pg_class
+    where relname in ('people','person_notes','relationships','circle_audit','circle_members','circle_revision')`)
+  assert.equal(rls.rows.length, 6)
+  assert.ok(rls.rows.every(row => row.relrowsecurity))
+  assert.deepEqual((await pending.client.from('people').select('*')).data, [])
+  assert.equal((await snapshot(pending.client)).error?.code, 'PT403')
+  assert.equal((await save(viewer.client, { people: [{ id: personA, operation:'upsert' }] })).error?.code, 'PT403')
+  assert.ok((await editor.client.from('people').insert({ id: personA })).error)
+  assert.ok((await editor.client.rpc('circle_accounts')).error)
+  assert.deepEqual((await viewer.client.from('circle_audit').select('*')).data, [])
+  assert.equal((await editor.client.rpc('circle_manage_member', {
+    target: pending.id, new_role: 'viewer', new_status: 'active',
+  })).error?.code, 'PT403')
+  const approval = await administrator.client.rpc('circle_manage_member', {
+    target: pending.id, new_role: 'viewer', new_status: 'active',
+  })
+  assert.ifError(approval.error)
+  assert.ifError((await snapshot(pending.client)).error)
+  revision = (await snapshot(editor.client)).data.revision
+  assert.ok((await viewer.client.storage.from('circle-photos').upload(photo(viewer.id), Buffer.from([255,216,255,217]),
+    { contentType: 'image/jpeg' })).error)
+  assert.ok((await editor.client.storage.from('circle-photos').upload(photo(viewer.id), Buffer.from([255,216,255,217]),
+    { contentType: 'image/jpeg' })).error)
+})
+
+test('two simultaneous sessions synchronize adds, table/profile updates, notes, relationships and deletes', async () => {
+  const { editor, viewer, administrator } = users
+  const second = viewer.client
+  async function seen(write) {
+    const channel = second.channel('phase1-test-'+randomUUID())
+    const expected = String(BigInt(revision)+1n)
+    try {
+      await awaitNotification(channel, expected, write)
+      const current = await snapshot(second)
+      assert.ifError(current.error)
+      assert.equal(current.data.revision, expected)
+      return current.data
+    } finally { await second.removeChannel(channel) }
+  }
+  photoKey = photo(editor.id)
+  photoBytes = Buffer.from([255, 216, 255, 217])
+  const upload = await editor.client.storage.from('circle-photos').upload(photoKey, photoBytes, { contentType: 'image/jpeg' })
+  assert.ifError(upload.error)
+  assert.ok((await viewer.client.storage.from('circle-photos').download(photoKey)).error)
+  const profile = { id: personA, operation:'upsert', english_name:'Fictional Primary', student_id:'000021',
+    birthday_month:'2', birthday_day:'29', photo_key: photoKey }
+  const people = { people: [profile, { id: personB, operation:'upsert', chinese_name:'示例' }] }
+  const created = await seen(() => successfulSave(editor.client, people))
+  assert.equal(created.people.length, 2)
+  assert.equal(created.people.find(row => row.id === personA).student_id, '000021')
+  assert.equal(created.people.find(row => row.id === personA).birth_year, null)
+  const picture = await viewer.client.storage.from('circle-photos').download(photoKey)
+  assert.ifError(picture.error)
+  assert.deepEqual(Buffer.from(await picture.data.arrayBuffer()), photoBytes)
+  assert.ok((await createClient(url, key, options).storage.from('circle-photos').download(photoKey)).error)
+  assert.ok((await fetch(url+'/storage/v1/object/public/circle-photos/'+photoKey)).status >= 400)
+
+  const updated = await seen(() => successfulSave(administrator.client, {
+    people: [{ ...profile, room: 'A-253', phone: '000-000-0000' }],
+    notes: [{ id: note, operation:'upsert', person_id: personA, note_text:'Fictional note' }],
+    relationships: [{ id: link, operation:'upsert', person_a_id: personB, person_b_id: personA,
+      relationship_type:'Friends', closeness:'5', description:'Fictional connection' }],
+  }))
+  assert.equal(updated.people.find(row => row.id === personA).room, 'A-253')
+  assert.equal(Object.hasOwn(updated.people.find(row => row.id === personA), 'phone'), false)
+  assert.equal(updated.notes[0].author_id, administrator.id)
+  assert.deepEqual([updated.relationships[0].person_a_id, updated.relationships[0].person_b_id], [personA, personB].sort())
+  assert.equal((await snapshot(administrator.client)).data.people.find(row => row.id === personA).phone, '000-000-0000')
+  assert.equal((await save(editor.client, { people: [{ ...profile, phone:'123' }] })).error?.code, 'PT403')
+  assert.equal((await save(editor.client, { notes: [{ id: note, operation:'upsert', person_id: personA, note_text:'Overwrite' }] })).error?.code, 'PT403')
+  assert.equal((await save(editor.client, { people: [{ id: personB, operation:'delete' }] })).error?.code, 'PT403')
+
+  const stale = revision
+  const changes = { people: [{ ...profile, room:'A-254' }] }
+  const sameMoment = await Promise.all([
+    save(editor.client, changes, stale),
+    save(administrator.client, { people: [{ ...profile, room:'A-255' }] }, stale),
+  ])
+  assert.equal(sameMoment.filter(result => result.error?.code === 'PT409').length, 1)
+  revision = sameMoment.find(result => !result.error).data
+  assert.equal(typeof revision, 'string')
+  const rejected = await save(editor.client, { people: [{ ...profile, student_id:'000022' },
+    { id: personB, operation:'upsert', student_id:'000022' }] })
+  assert.equal(rejected.error?.code, '23505')
+  assert.equal((await snapshot(editor.client)).data.revision, revision)
+
+  const noRelationship = await seen(() => successfulSave(administrator.client, {
+    relationships: [{ id: link, operation:'delete' }],
+  }))
+  assert.equal(noRelationship.relationships.length, 0)
+  const gone = await seen(() => successfulSave(administrator.client, {
+    people: [{ id: personB, operation:'delete' }],
+  }))
+  assert.equal(gone.people.length, 1)
+  const audit = await administrator.client.from('circle_audit').select('*').eq('entity_id', personA)
+  assert.ifError(audit.error)
+  assert.ok(audit.data.some(event => event.actor_id === administrator.id && event.changed_fields.includes('room')))
+  assert.ok(!JSON.stringify(audit.data).includes('000-000-0000'))
+})
+
+test('Shanghai gate is enforced on direct requests, per real session and across date rollover', async () => {
+  const phrase = 'fictional-daily-phrase-only'
+  const editor = users.editor.client
+  const viewer = users.viewer.client
+  await db.query("insert into circle_private.gate_settings(phrase_hash) values (extensions.crypt($1,extensions.gen_salt('bf',4)))", [phrase])
+  try {
+    assert.equal((await snapshot(editor)).error?.code, 'PT403')
+    assert.deepEqual((await editor.from('people').select('*')).data, [])
+    assert.ok((await editor.storage.from('circle-photos').download(photoKey)).error)
+    const day = new Intl.DateTimeFormat('sv-SE', { timeZone:'Asia/Shanghai' }).format().replaceAll('-','')
+    for (let count = 0; count < 5; count++) {
+      assert.equal((await viewer.rpc('circle_unlock', { password: 'wrong-fictional-phrase-'+day })).data, false)
+    }
+    assert.equal((await viewer.rpc('circle_unlock', { password: phrase+'-'+day })).data, false)
+    assert.equal((await editor.rpc('circle_unlock', { password: phrase+'-'+day })).data, true)
+    assert.ifError((await snapshot(editor)).error)
+    assert.equal((await snapshot(viewer)).error?.code, 'PT403')
+    await db.query('update circle_private.gate_sessions set access_day=access_day-1')
+    assert.equal((await snapshot(editor)).error?.code, 'PT403')
+  } finally {
+    await db.query('delete from circle_private.gate_settings')
+  }
+})
+
+test('encrypted backup creates, verifies, publishes with retention and restores database, Auth and photo', async () => {
+  const working = resolve(process.env.CIRCLE_BACKUP_WORK_DIR ?? 'backups')
+  const folder = await mkdtemp(join(working, 'round-trip-'))
+  const { destination, digest } = await makeBackup(folder)
+  assert.equal((await readFile(destination+'.sha256', 'utf8')).trim(), digest)
+  const verified = await restoreBackup(destination, true)
+  assert.equal(verified.revision, revision)
+  assert.equal(verified.photographs, 1)
+  const config = join(folder, 'rclone.conf')
+  const offsite = join(folder, 'offsite', 'circle')
+  await mkdir(offsite, { recursive: true })
+  const expired = join(offsite, 'circle-2020-01-01T00-00-00Z-00000000.tar.age')
+  await writeFile(expired, 'expired fixture')
+  await writeFile(expired+'.sha256', 'expired fixture checksum')
+  const old = new Date('2020-01-01T00:00:00Z')
+  await utimes(expired, old, old)
+  await utimes(expired+'.sha256', old, old)
+  await writeFile(config, '[circle-test]\ntype = alias\nremote = '+folder+'/offsite\n')
+  process.env.RCLONE_CONFIG = config
+  process.env.CIRCLE_BACKUP_REMOTE = 'circle-test:circle'
+  const uploaded = await publishBackup()
+  assert.match(uploaded, /^circle-.*\.tar\.age$/)
+  assert.ok((await readFile(join(offsite, uploaded))).length > 0)
+  await assert.rejects(() => readFile(expired), { code: 'ENOENT' })
+  await assert.rejects(() => readFile(expired+'.sha256'), { code: 'ENOENT' })
+  await writeFile(destination+'.sha256', '0'.repeat(64)+'\n')
+  await assert.rejects(() => restoreBackup(destination, true), /checksum/)
+  await writeFile(destination+'.sha256', digest+'\n')
+  const recovered = await restoreBackup(destination)
+  assert.deepEqual(recovered, verified)
+
+  const restoredUrl = required('CIRCLE_SUPABASE_RESTORE_URL')
+  const restoredKey = required('CIRCLE_SUPABASE_RESTORE_PUBLISHABLE_KEY')
+  const replica = createClient(restoredUrl, restoredKey, options)
+  assert.ifError((await replica.auth.signInWithPassword({ email: users.editor.email, password })).error)
+  const original = await snapshot(users.editor.client)
+  const restored = await snapshot(replica)
+  assert.ifError(restored.error)
+  assert.deepEqual(restored.data, original.data)
+  const download = await replica.storage.from('circle-photos').download(photoKey)
+  assert.ifError(download.error)
+  assert.deepEqual(Buffer.from(await download.data.arrayBuffer()), photoBytes)
+})
+
+test('legacy database migration is transactional, idempotent, preserves originals and supports guarded rollback', async () => {
+  // The backup test exercises the populated directory first. Only this disposable fixture is cleared.
+  await db.query('delete from public.people where id = $1', [personA])
+  const fixture = plan(readSources())
+  const applied = await importPlan(db, fixture)
+  assert.deepEqual((await importPlan(db, fixture)), { batchId: applied.batchId, alreadyImported: true })
+  const { rows } = await db.query(`select source_id, entity_id, original
+    from circle_private.legacy_sources where batch_id=$1 and entity_type='person'`, [applied.batchId])
+  assert.equal(rows.length, 12)
+  for (const record of rows) {
+    const expected = fixture.people.find(person => person.id === record.entity_id)
+    assert.equal(record.source_id, expected.raw.id)
+    assert.deepEqual(record.original, expected.raw)
+  }
+  const current = (await snapshot(users.editor.client)).data
+  assert.equal(current.relationships.length, 15)
+  assert.equal(current.notes.length, 1)
+  await rollbackImport(db, applied.batchId)
+  assert.equal((await snapshot(users.editor.client)).data.people.length, 0)
+  await assert.rejects(() => rollbackImport(db, applied.batchId), /batch is missing/)
+})

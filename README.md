@@ -1,43 +1,27 @@
 # Circle
-Private college directory with a dark, minimal interface.
 
-## UI behaviour
-- Cards starts empty with a single command bar anchored at the bottom. Results appear above it as you type. Search ignores filler words and matches recognized words or phrases in records. Multiple recognized criteria combine with AND. Birthday month names and common abbreviations work, including some minor spelling mistakes. Common major and gender aliases are supported. For example, try `ppl in novemeber`, `who takes EE`, `people in 253`, or `females taking mech eng`. Unrecognized words are ignored; if nothing is recognized, no records match. This is keyword-based logic, not an AI model. Exact names and supported relationship questions are preserved.
-- Compare two or three profiles by typing `compare Mina Park, Leo Silva, Aya Mori`. Use commas, and, vs, or full names separated by spaces. Ambiguous names require a full name or unique student ID. On narrow screens scroll comparison cards horizontally.
-- Press Enter or the arrow to review commands. Use `/add` to open the complete new-person form (including photo). Use `/add #name: Alex #room: 234 #country: Japan` to create a person without a form. Use `/update Alex #room: 235 #notes: Plays chess` or `#Alex #room: 235` to update a unique full name or student ID. Empty values explicitly clear fields. Notes replace existing text. Use the card editor for photos.
-- Table: a collapsible Filters button contains country, school year, gender, major, class and room filters. Click Edit table to edit every text field, append rows and paste tab-separated blocks of cells from a spreadsheet. Save changes validates the entire draft and commits it together. Cancel discards the draft. Enter and Tab navigate cells. Existing rows are deleted only via profile actions. Normal browsing supports column sorting.
-- Network: All people shows every person, including unconnected nodes. Focus shows the selected person and direct connections. The 3D-coordinate force layout is projected onto Canvas with a fitted camera, drag rotation, wheel/pinch zoom and node selection. The graph only visualizes manually recorded relationships. Close relationship scores shorten spring lengths, and conflict links use a longer target distance. Layout is approximate and should not be treated as evidence of friendship.
-- Phone and laptop layouts are responsive. Real student data is never included in this downloadable package.
+Circle is a private college directory with Cards, Table, and Network views. Phase 1 adds individual accounts and a shared Supabase backend while keeping the existing directory layout and workflows.
 
-## Password mechanism
-The page always starts at the login screen. The password is checked by `server.mjs`; it is not checked in HTML. Set the private environment variable `PHRASE` (at least 20 characters). Daily password = `PHRASE` + `-` + today's Shanghai date (`YYYYMMDD`). The server issues an HttpOnly cookie and expires sessions at the next Shanghai date boundary. Failed attempts are rate-limited. Do not put `PHRASE` in GitHub or the HTML.
+## Local setup
 
-The bundled server UI has demo mode disabled. Its optional fictional demo generates a temporary code in the browser and provides no security.
+1. Install Node.js 24, Docker, and the Supabase CLI. Run `npm ci`.
+2. Start the local stack with `supabase start`. The migrations create the schema, policies, private photo bucket, and Realtime publication. Public registration is disabled.
+3. Copy `.env.example` to `.env.local`. Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` from `supabase status`. Keep any administrative values private.
+4. In local Supabase Studio, create a fictional account under Authentication. Export the local database URL as `CIRCLE_DATABASE_URL`, then run `npm run access -- bootstrap AUTH_USER_UUID`. Other provisioned accounts begin without a Circle role. An administrator approves them in **Accounts**.
+5. Use `npm run dev` and open `http://127.0.0.1:3000`. The fictional fixture is optional. Dry-run it with `npm run migrate:sqlite -- plan` and apply it to an empty local directory with `npm run migrate:sqlite -- apply --demo`.
 
-## Install and run Circle v6
+`npm test` runs the unit suite. `npm run build` type-checks the React shell and builds the application. The integration and browser suites require disposable Supabase projects. The [Phase 1 test workflow](.github/workflows/phase1.yml) shows complete test setup.
 
-Use Node.js 24.x with built-in SQLite. There are no external dependencies, package installation steps or frontend builds. From the directory containing `server.mjs`, use Bash with a fresh private phrase for local testing.
+## Directory workflows
 
-```bash
-node --version
-read -rs -p 'Private phrase (20+ characters): ' PHRASE
-echo
-export PHRASE
-npm start
-```
+- **Cards** starts empty. Search as you type by names, student IDs, rooms, birth months, and other profile fields. Use `compare Mina Park, Leo Silva, Aya Mori` with the demo data.
+- **Commands** preview changes before saving. Use `/add`, `/add #name: Alex #room: 234`, `/update Alex #room: 235 #notes: Plays chess`, or `#Alex #room: 235`. The notes tag appends an independent note. To replace or delete a note, open its editor.
+- **Table** supports sorting, combined filters, cell and spreadsheet paste editing, and an explicit batch save. The **Append note** column creates new notes.
+- **Network** displays all profiles, including isolated ones. Focus a person to see direct relationships. The existing Canvas renderer supports rotation, zoom, and node selection.
+- **Photos** are uploaded from the profile editor and resized to JPEG. Circle keeps the original student ID formatting and permits unknown values. Only administrators can see phone numbers or delete profiles.
 
-Leave `PUBLIC_ORIGIN` unset for local HTTP. The server defaults to loopback, port 3000 and a new empty `circle.db` in the working directory. Restart after editing HTML. Sessions reset on restart.
+The [architecture and completion report](docs/phase-1.md) documents permissions, deployment configuration, constraints, and verification. The [operations runbook](docs/recovery.md) covers encrypted daily backups, restoration, and legacy migration.
 
-Windows PowerShell:
-```powershell
-$env:PHRASE = (Get-Credential -UserName Circle -Message "Enter the private base phrase").GetNetworkCredential().Password
-$env:HOST = "127.0.0.1"
-node server.mjs
-```
-Open `http://127.0.0.1:3000`. Enter the private phrase followed by `-YYYYMMDD` for the current Shanghai date.
+## Legacy prototype
 
-## Hosting
-This is not a GitHub Pages-only app. GitHub stores the code; deploy `server.mjs` to a Node host with persistent disk storage and HTTPS. Configure `HOST=0.0.0.0`, `PORT` (provided by host), `DB` (absolute path on persistent storage), `PHRASE` (secret setting), and `PUBLIC_ORIGIN` (exact HTTPS origin, no trailing slash). Keep the database and source CSVs private. Set secure cookies by ensuring `PUBLIC_ORIGIN` is configured for HTTPS.
-
-## Data and safety
-Use synthetic data only. Review the [Master Brief](Circle-Codex-Master-Brief.md) and obtain owner approval for mapping and migration before any real import. The spreadsheet identifier is intentionally omitted. Student IDs, room numbers, notes and social relationships are personal information. Do not publish the database, imported CSVs, or real data in a public GitHub repository. The shared daily phrase is group access, not individual identity: anyone who knows it can view and edit all records. Record only information people agree to share. There is no individual role model, audit trail or independent security audit yet.
+Run `npm run start:legacy` with a private `PHRASE` of at least 20 characters on Node.js 24. Optionally set `DB` to the existing SQLite path. The prototype defaults to `127.0.0.1:3000`; use a different `PORT` to run it alongside Phase 1. Its password is `PHRASE` followed by a hyphen and the Shanghai date in `YYYYMMDD` format. Keep the prototype and its database private.

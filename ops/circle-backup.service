@@ -1,0 +1,22 @@
+[Unit]
+Description=Create and verify an encrypted Circle backup
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=circle-backup
+Group=circle-backup
+WorkingDirectory=/opt/circle
+EnvironmentFile=/etc/circle/backup.env
+Environment=RCLONE_CONFIG=/etc/circle/rclone.conf
+Environment=CIRCLE_BACKUP_WORK_DIR=/var/lib/circle-backup
+ExecStart=/usr/bin/env node /opt/circle/scripts/backup.mjs daily
+TimeoutStartSec=30min
+UMask=0077
+StateDirectory=circle-backup
+StateDirectoryMode=0700
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true

@@ -191,6 +191,9 @@ test('two simultaneous sessions synchronize adds, table/profile updates, notes, 
     assert.equal(created.people.length, 2)
     assert.equal(created.people.find(row => row.id === personA).student_id, '000021')
     assert.equal(created.people.find(row => row.id === personA).birth_year, null)
+    // Storage may report an empty deletion instead of a permission error for RLS-hidden rows.
+    const denied = await editor.client.storage.from('circle-photos').remove([photoKey])
+    assert.ok(denied.error || denied.data?.length === 0)
     const picture = await viewer.client.storage.from('circle-photos').download(photoKey)
     assert.ifError(picture.error)
     assert.deepEqual(Buffer.from(await picture.data.arrayBuffer()), photoBytes)
@@ -210,6 +213,8 @@ test('two simultaneous sessions synchronize adds, table/profile updates, notes, 
     assert.equal((await snapshot(administrator.client)).data.people.find(row => row.id === personA).phone, '000-000-0000')
     assert.equal((await save(editor.client, { people: [{ ...profile, phone:'123' }] })).error?.code, 'PT403')
     assert.equal((await save(editor.client, { notes: [{ id: note, operation:'upsert', person_id: personA, note_text:'Overwrite' }] })).error?.code, 'PT403')
+    assert.equal((await save(editor.client, { notes: [{ id: note, operation:'delete' }] })).error?.code, 'PT403')
+    assert.equal((await snapshot(editor.client)).data.notes[0].note_text, 'Fictional note')
     assert.equal((await save(editor.client, { people: [{ id: personB, operation:'delete' }] })).error?.code, 'PT403')
 
     const stale = revision

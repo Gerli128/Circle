@@ -69,3 +69,158 @@ test('viewer can inspect an isolate without WebGL', async ({ page }) => {
   await expect(page.locator('dialog')).toContainText('Zia B.')
   await expect(page.locator('[data-action=connect]')).toHaveCount(0)
 })
+
+async function paint(page) {
+  await page.evaluate(
+    () =>
+      new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  )
+}
+async function projection(page) {
+  await paint(page)
+  return page
+    .locator('canvas + canvas')
+    .evaluate((canvas) => canvas.toDataURL())
+}
+
+test('rotate, pan, zoom, fit and release contexts across navigation', async ({
+  page,
+}) => {
+  test.setTimeout(60000)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await open(page)
+  const canvas = page.locator('canvas').first()
+  await canvas.hover({ position: { x: 50, y: 55 } })
+  let before = await projection(page)
+  for (const button of ['left', 'right']) {
+    await page.mouse.down({ button })
+    await page.mouse.move(button === 'left' ? 200 : 260, 420, { steps: 3 })
+    await page.mouse.up({ button })
+    const after = await projection(page)
+    expect(after !== before).toBeTruthy()
+    before = after
+  }
+  await page.mouse.wheel(0, -180)
+  await expect
+    .poll(async () => (await projection(page)) !== before)
+    .toBeTruthy()
+  await page.click('#fit')
+  await paint(page)
+  await expect(page.locator('#open')).toBeHidden()
+  for (let i = 0; i < 3; i++) {
+    const handle = await canvas.evaluateHandle((c) => c.getContext('webgl2'))
+    await page.click('[data-view=Cards]')
+    await expect
+      .poll(() => handle.evaluate((gl) => gl.isContextLost()))
+      .toBeTruthy()
+    await handle.dispose()
+    await page.click('[data-view=Table]')
+    await page.click('[data-view=Network]')
+    await expect(page.locator('.loading')).toBeHidden()
+  }
+})
+
+test.describe('touch exploration', () => {
+  test.use({
+    hasTouch: true,
+    isMobile: true,
+    viewport: { width: 320, height: 700 },
+    reducedMotion: 'reduce',
+  })
+  test('tap and open, rotate, pinch and pan across orientations', async ({
+    page,
+  }) => {
+    test.setTimeout(60000)
+    await open(page, 1)
+    const canvas = page.locator('canvas').first()
+    await paint(page)
+    await canvas.tap()
+    await page.tap('#open')
+    await expect(page.locator('dialog')).toContainText('Mira A.')
+    await page.locator('dialog [data-action=close]').tap()
+    await page.click('#reset')
+    await page.evaluate(
+      (data) => directory.receive({ ...data, revision: '2' }),
+      fixture(12),
+    )
+    await expect(page.locator('.loading')).toBeHidden()
+    const client = await page.context().newCDPSession(page)
+    for (const [width, height] of [
+      [320, 700],
+      [760, 390],
+      [820, 1024],
+    ]) {
+      await page.setViewportSize({ width, height })
+      await canvas.scrollIntoViewIfNeeded()
+      await paint(page)
+      expect(
+        await page.evaluate(() => document.body.scrollWidth <= innerWidth),
+      ).toBeTruthy()
+      const box = await canvas.boundingBox()
+      const x = box.x + box.width / 2,
+        y = box.y + box.height / 2
+      const touch = (type, offsets) =>
+        client.send('Input.dispatchTouchEvent', {
+          type,
+          touchPoints: offsets.map((dx, id) => ({ id, x: x + dx, y })),
+        })
+      for (const [start, end] of [
+        [[0], [55]],
+        [
+          [-40, 40],
+          [-80, 80],
+        ],
+        [
+          [-40, 40],
+          [-10, 70],
+        ],
+      ]) {
+        const before = await projection(page)
+        await touch('touchStart', start)
+        await touch('touchMove', end)
+        await touch('touchEnd', [])
+        expect((await projection(page)) !== before).toBeTruthy()
+        await expect(page.locator('#open')).toBeHidden()
+      }
+    }
+  })
+})
+
+test('a relationship draft keeps its revision across a newer snapshot', async ({
+  page,
+}) => {
+  await open(page, 3)
+  await page.click('#addLink')
+  const form = page.locator('#connection')
+  await form.locator('[name=b]').selectOption('fixture-0')
+  for (const b of ['fixture-0', 'fixture-1']) {
+    await form.locator('[name=b]').selectOption(b)
+    const alert = page.waitForEvent('dialog').then(async (d) => {
+      const message = d.message()
+      await d.accept()
+      return message
+    })
+    await form.locator('button.primary').click()
+    expect(await alert).toContain('Choose two different people')
+  }
+  await page.locator('dialog [data-action=close]').click()
+  await page.fill('[type=search]', '00000')
+  await page.press('[type=search]', 'Enter')
+  await page.click('#open')
+  await page.locator('dialog [data-action=edge]').first().click()
+  await form.locator('[name=level]').selectOption('5')
+  await page.evaluate(() =>
+    directory.receive({ ...snapshot, revision: '2', relationships: [] }),
+  )
+  await form.locator('button.primary').click()
+  await expect(page.locator('dialog [role=alert]')).toContainText(
+    'Stale revision',
+  )
+  await expect(form.locator('[name=level]')).toHaveValue('5')
+  await page.locator('dialog [data-action=close]').click()
+  await expect(page.locator('.graph-info')).toContainText(
+    'No connections recorded',
+  )
+})

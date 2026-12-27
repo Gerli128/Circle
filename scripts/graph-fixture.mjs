@@ -72,7 +72,13 @@ export async function mount(page, server, snapshot, role = 'editor') {
         role,
         userId: role,
         report: () => {},
-        apply: async () => {
+        apply: async (revision, changes) => {
+          if (
+            revision === '1' &&
+            changes.relationships.length === 1 &&
+            changes.relationships[0].closeness === '5'
+          )
+            throw Error('Stale revision')
           throw Error('Unexpected write')
         },
       })

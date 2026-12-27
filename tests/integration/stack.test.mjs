@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, utimes, writeFile } from 'node:fs/promises'
 import { before, after, test } from 'node:test'
+import { setTimeout as pause } from 'node:timers/promises'
 import { resolve, join } from 'node:path'
 import { createClient } from '@supabase/supabase-js'
 import { adminClient, connect, required } from '../../scripts/operations.mjs'
@@ -50,23 +51,10 @@ async function successfulSave(client, changes) {
   revision = result.data
 }
 
-function awaitNotification(channel, expected, write) {
-  return new Promise((resolveNotification, reject) => {
-    const timer = setTimeout(() => reject(new Error('Timed out waiting for Supabase Realtime.')), 12000)
-    channel.on('postgres_changes', { event:'UPDATE', schema:'public', table:'circle_revision' }, payload => {
-      if (String(payload.new.revision) === expected) {
-        clearTimeout(timer)
-        resolveNotification(payload)
-      }
-    }).subscribe(status => {
-      if (status === 'SUBSCRIBED') {
-        void write().catch(error => { clearTimeout(timer); reject(error) })
-      } else if (status === 'CHANNEL_ERROR') {
-        clearTimeout(timer)
-        reject(new Error('Could not subscribe to Supabase Realtime.'))
-      }
-    })
-  })
+async function waitForRevision(observed, expected, timeout) {
+  const deadline = Date.now() + timeout
+  while (!observed.has(expected) && Date.now() < deadline) await pause(50)
+  return observed.has(expected)
 }
 
 before(async () => {
@@ -84,7 +72,14 @@ after(async () => {
     await client.removeAllChannels()
     client.realtime.disconnect()
   }
-  if (db) await db.end()
+  if (db) {
+    try {
+      await db.query('delete from public.people where id in ($1,$2)', [personA, personB])
+      if (photoKey) await admin.storage.from('circle-photos').remove([photoKey])
+    } finally {
+      await db.end()
+    }
+  }
 })
 
 test('authentication, HttpOnly session, origin checks, rotation, logout and signup closure', async () => {
@@ -145,76 +140,107 @@ test('schema, approval, roles and RLS enforce restrictions in database and stora
 test('two simultaneous sessions synchronize adds, table/profile updates, notes, relationships and deletes', async () => {
   const { editor, viewer, administrator } = users
   const second = viewer.client
-  async function seen(write) {
-    const channel = second.channel('phase1-test-'+randomUUID())
-    const expected = String(BigInt(revision)+1n)
-    try {
-      await awaitNotification(channel, expected, write)
+  const observed = new Set()
+  const systemMessages = new Set()
+  const channel = second.channel('phase1-test-'+randomUUID())
+    .on('postgres_changes', { event:'UPDATE', schema:'public', table:'circle_revision' }, payload => {
+      observed.add(String(payload.new.revision))
+    })
+    .on('system', {}, payload => systemMessages.add(payload.extension+': '+payload.status+' '+payload.message))
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Supabase Realtime channel did not join.')), 12000)
+    channel.subscribe(status => {
+      if (status === 'SUBSCRIBED') {
+        clearTimeout(timer)
+        resolve()
+      } else if (status === 'CHANNEL_ERROR') {
+        clearTimeout(timer)
+        reject(new Error('Could not join Supabase Realtime.'))
+      }
+    })
+  })
+  try {
+    // A channel can join before the project's logical replication slot starts on a cold stack.
+    let ready = false
+    for (let attempt = 0; attempt < 12 && !ready; attempt++) {
+      const advanced = await db.query('update public.circle_revision set revision=revision+1 where singleton returning revision')
+      revision = advanced.rows[0].revision
+      ready = await waitForRevision(observed, revision, 1250)
+    }
+    assert.ok(ready, 'Supabase Realtime did not deliver a warm-up revision. '+[...systemMessages].join(' | '))
+
+    async function seen(write) {
+      const expected = String(BigInt(revision)+1n)
+      await write()
+      assert.ok(await waitForRevision(observed, expected, 10000),
+        'Supabase Realtime did not deliver revision '+expected+'. '+[...systemMessages].join(' | '))
       const current = await snapshot(second)
       assert.ifError(current.error)
       assert.equal(current.data.revision, expected)
       return current.data
-    } finally { await second.removeChannel(channel) }
+    }
+    photoKey = photo(editor.id)
+    photoBytes = Buffer.from([255, 216, 255, 217])
+    const upload = await editor.client.storage.from('circle-photos').upload(photoKey, photoBytes, { contentType: 'image/jpeg' })
+    assert.ifError(upload.error)
+    assert.ok((await viewer.client.storage.from('circle-photos').download(photoKey)).error)
+    const profile = { id: personA, operation:'upsert', english_name:'Fictional Primary', student_id:'000021',
+      birthday_month:'2', birthday_day:'29', photo_key: photoKey }
+    const people = { people: [profile, { id: personB, operation:'upsert', chinese_name:'示例' }] }
+    const created = await seen(() => successfulSave(editor.client, people))
+    assert.equal(created.people.length, 2)
+    assert.equal(created.people.find(row => row.id === personA).student_id, '000021')
+    assert.equal(created.people.find(row => row.id === personA).birth_year, null)
+    const picture = await viewer.client.storage.from('circle-photos').download(photoKey)
+    assert.ifError(picture.error)
+    assert.deepEqual(Buffer.from(await picture.data.arrayBuffer()), photoBytes)
+    assert.ok((await createClient(url, key, options).storage.from('circle-photos').download(photoKey)).error)
+    assert.ok((await fetch(url+'/storage/v1/object/public/circle-photos/'+photoKey)).status >= 400)
+
+    const updated = await seen(() => successfulSave(administrator.client, {
+      people: [{ ...profile, room: 'A-253', phone: '000-000-0000' }],
+      notes: [{ id: note, operation:'upsert', person_id: personA, note_text:'Fictional note' }],
+      relationships: [{ id: link, operation:'upsert', person_a_id: personB, person_b_id: personA,
+        relationship_type:'Friends', closeness:'5', description:'Fictional connection' }],
+    }))
+    assert.equal(updated.people.find(row => row.id === personA).room, 'A-253')
+    assert.equal(Object.hasOwn(updated.people.find(row => row.id === personA), 'phone'), false)
+    assert.equal(updated.notes[0].author_id, administrator.id)
+    assert.deepEqual([updated.relationships[0].person_a_id, updated.relationships[0].person_b_id], [personA, personB].sort())
+    assert.equal((await snapshot(administrator.client)).data.people.find(row => row.id === personA).phone, '000-000-0000')
+    assert.equal((await save(editor.client, { people: [{ ...profile, phone:'123' }] })).error?.code, 'PT403')
+    assert.equal((await save(editor.client, { notes: [{ id: note, operation:'upsert', person_id: personA, note_text:'Overwrite' }] })).error?.code, 'PT403')
+    assert.equal((await save(editor.client, { people: [{ id: personB, operation:'delete' }] })).error?.code, 'PT403')
+
+    const stale = revision
+    const changes = { people: [{ ...profile, room:'A-254' }] }
+    const sameMoment = await Promise.all([
+      save(editor.client, changes, stale),
+      save(administrator.client, { people: [{ ...profile, room:'A-255' }] }, stale),
+    ])
+    assert.equal(sameMoment.filter(result => result.error?.code === 'PT409').length, 1)
+    revision = sameMoment.find(result => !result.error).data
+    assert.equal(typeof revision, 'string')
+    const rejected = await save(editor.client, { people: [{ ...profile, student_id:'000022' },
+      { id: personB, operation:'upsert', student_id:'000022' }] })
+    assert.equal(rejected.error?.code, '23505')
+    assert.equal((await snapshot(editor.client)).data.revision, revision)
+
+    const noRelationship = await seen(() => successfulSave(administrator.client, {
+      relationships: [{ id: link, operation:'delete' }],
+    }))
+    assert.equal(noRelationship.relationships.length, 0)
+    const gone = await seen(() => successfulSave(administrator.client, {
+      people: [{ id: personB, operation:'delete' }],
+    }))
+    assert.equal(gone.people.length, 1)
+    const audit = await administrator.client.from('circle_audit').select('*').eq('entity_id', personA)
+    assert.ifError(audit.error)
+    assert.ok(audit.data.some(event => event.actor_id === administrator.id && event.changed_fields.includes('room')))
+    assert.ok(!JSON.stringify(audit.data).includes('000-000-0000'))
+  } finally {
+    await second.removeChannel(channel)
   }
-  photoKey = photo(editor.id)
-  photoBytes = Buffer.from([255, 216, 255, 217])
-  const upload = await editor.client.storage.from('circle-photos').upload(photoKey, photoBytes, { contentType: 'image/jpeg' })
-  assert.ifError(upload.error)
-  assert.ok((await viewer.client.storage.from('circle-photos').download(photoKey)).error)
-  const profile = { id: personA, operation:'upsert', english_name:'Fictional Primary', student_id:'000021',
-    birthday_month:'2', birthday_day:'29', photo_key: photoKey }
-  const people = { people: [profile, { id: personB, operation:'upsert', chinese_name:'示例' }] }
-  const created = await seen(() => successfulSave(editor.client, people))
-  assert.equal(created.people.length, 2)
-  assert.equal(created.people.find(row => row.id === personA).student_id, '000021')
-  assert.equal(created.people.find(row => row.id === personA).birth_year, null)
-  const picture = await viewer.client.storage.from('circle-photos').download(photoKey)
-  assert.ifError(picture.error)
-  assert.deepEqual(Buffer.from(await picture.data.arrayBuffer()), photoBytes)
-  assert.ok((await createClient(url, key, options).storage.from('circle-photos').download(photoKey)).error)
-  assert.ok((await fetch(url+'/storage/v1/object/public/circle-photos/'+photoKey)).status >= 400)
-
-  const updated = await seen(() => successfulSave(administrator.client, {
-    people: [{ ...profile, room: 'A-253', phone: '000-000-0000' }],
-    notes: [{ id: note, operation:'upsert', person_id: personA, note_text:'Fictional note' }],
-    relationships: [{ id: link, operation:'upsert', person_a_id: personB, person_b_id: personA,
-      relationship_type:'Friends', closeness:'5', description:'Fictional connection' }],
-  }))
-  assert.equal(updated.people.find(row => row.id === personA).room, 'A-253')
-  assert.equal(Object.hasOwn(updated.people.find(row => row.id === personA), 'phone'), false)
-  assert.equal(updated.notes[0].author_id, administrator.id)
-  assert.deepEqual([updated.relationships[0].person_a_id, updated.relationships[0].person_b_id], [personA, personB].sort())
-  assert.equal((await snapshot(administrator.client)).data.people.find(row => row.id === personA).phone, '000-000-0000')
-  assert.equal((await save(editor.client, { people: [{ ...profile, phone:'123' }] })).error?.code, 'PT403')
-  assert.equal((await save(editor.client, { notes: [{ id: note, operation:'upsert', person_id: personA, note_text:'Overwrite' }] })).error?.code, 'PT403')
-  assert.equal((await save(editor.client, { people: [{ id: personB, operation:'delete' }] })).error?.code, 'PT403')
-
-  const stale = revision
-  const changes = { people: [{ ...profile, room:'A-254' }] }
-  const sameMoment = await Promise.all([
-    save(editor.client, changes, stale),
-    save(administrator.client, { people: [{ ...profile, room:'A-255' }] }, stale),
-  ])
-  assert.equal(sameMoment.filter(result => result.error?.code === 'PT409').length, 1)
-  revision = sameMoment.find(result => !result.error).data
-  assert.equal(typeof revision, 'string')
-  const rejected = await save(editor.client, { people: [{ ...profile, student_id:'000022' },
-    { id: personB, operation:'upsert', student_id:'000022' }] })
-  assert.equal(rejected.error?.code, '23505')
-  assert.equal((await snapshot(editor.client)).data.revision, revision)
-
-  const noRelationship = await seen(() => successfulSave(administrator.client, {
-    relationships: [{ id: link, operation:'delete' }],
-  }))
-  assert.equal(noRelationship.relationships.length, 0)
-  const gone = await seen(() => successfulSave(administrator.client, {
-    people: [{ id: personB, operation:'delete' }],
-  }))
-  assert.equal(gone.people.length, 1)
-  const audit = await administrator.client.from('circle_audit').select('*').eq('entity_id', personA)
-  assert.ifError(audit.error)
-  assert.ok(audit.data.some(event => event.actor_id === administrator.id && event.changed_fields.includes('room')))
-  assert.ok(!JSON.stringify(audit.data).includes('000-000-0000'))
 })
 
 test('Shanghai gate is enforced on direct requests, per real session and across date rollover', async () => {
@@ -287,7 +313,7 @@ test('encrypted backup creates, verifies, publishes with retention and restores 
 
 test('legacy database migration is transactional, idempotent, preserves originals and supports guarded rollback', async () => {
   // The backup test exercises the populated directory first. Only this disposable fixture is cleared.
-  await db.query('delete from public.people where id = $1', [personA])
+  await db.query('delete from public.people where id in ($1,$2)', [personA, personB])
   const fixture = plan(readSources())
   const applied = await importPlan(db, fixture)
   assert.deepEqual((await importPlan(db, fixture)), { batchId: applied.batchId, alreadyImported: true })

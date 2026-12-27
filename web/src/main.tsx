@@ -182,6 +182,9 @@ function Directory({ role, userId, checkAccess }: { role: Role; userId: string; 
     report('')
     const channel = supabase.channel('circle-directory')
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'circle_revision' }, () => { void reload() })
+      .on('system', {}, event => {
+        if (!disposed && event.status === 'ok' && event.extension === 'postgres_changes') void reload()
+      })
     void supabase.realtime.setAuth(session?.accessToken).then(() => {
       if (disposed) return
       channel.subscribe(status => {

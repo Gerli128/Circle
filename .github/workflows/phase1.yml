@@ -71,3 +71,4 @@ jobs:
         if: failure()
         run: |
           docker logs supabase_db_Circle 2>&1 | awk '/ERROR:|CONTEXT:/ { print }' | tail -25 || true
+          docker logs supabase_realtime_Circle 2>&1 | awk '/error_code=|\[error\]/ { print }' | tail -20 || true

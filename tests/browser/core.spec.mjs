@@ -77,6 +77,7 @@ async function open(page, role = 'editor') {
         throw Error('Stale draft')
       },
     })
+    window.fixtureSnapshot = snapshot
     directory.receive(snapshot)
   }, role)
   return page.locator('#q')
@@ -194,6 +195,10 @@ test('table filters, batch validation, cancellation and rejected save', async ({
   await cell.fill('004')
   await page.getByLabel('Student ID row 5').fill('005')
   await page.getByText('Save changes').click()
+  await expect(page.locator('.sync-line')).toHaveText('Stale draft')
+  await page.evaluate(() =>
+    directory.receive({ ...window.fixtureSnapshot, revision: '2' }),
+  )
   await expect(page.locator('.sync-line')).toHaveText('Stale draft')
   await expect(cell).toHaveValue('004')
   await page.getByText('Cancel').click()

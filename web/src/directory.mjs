@@ -18,6 +18,7 @@ export function mountDirectory({
   let revision = '0',
     pending,
     saving = false,
+    saveRejected = false,
     profileId = '',
     closed = false
   const canEdit = role !== 'viewer'
@@ -1802,6 +1803,10 @@ export function mountDirectory({
   }
 
   function flush(rebuild = false) {
+    if (saveRejected && !draft && !modal.open && !closed) {
+      saveRejected = false
+      report('')
+    }
     if (closed || saving || draft || (modal.open && !profileId) || !pending)
       return
     const next = pending
@@ -1847,6 +1852,7 @@ export function mountDirectory({
       if (modal.open) modal.close()
       return report('No changes to save.')
     }
+    saveRejected = false
     saving = true
     app.inert = true
     modal.inert = true
@@ -1864,6 +1870,7 @@ export function mountDirectory({
       if (id && person(id)) profile(id)
       report('Saved.')
     } catch (error) {
+      saveRejected = true
       report(error.message, true)
       if (modal.open) {
         let message = modal.querySelector('[data-save-error]')
@@ -1966,7 +1973,8 @@ export function mountDirectory({
       )
         return
       pending = next
-      if (!saving && (draft || (modal.open && !profileId)))
+      // A reload triggered by a failed write can arrive after the conflict message.
+      if (!saving && !saveRejected && (draft || (modal.open && !profileId)))
         report('Updates are waiting. Finish or cancel this edit to see them.')
       flush()
     },

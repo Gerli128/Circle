@@ -244,8 +244,8 @@ test('two simultaneous sessions synchronize adds, table/profile updates, notes, 
       groups: [group(groupA,'Fictional Games',[personB]), {id:groupB,operation:'delete'}],
     }))
     assert.deepEqual(groupChanges.groups.map(row => [row.name, row.member_ids]), [['Fictional Games',[personB]]])
-    const audit = await db.query("select changed_fields from public.circle_audit where entity_type='circle_group_members' and entity_id=$1", [groupA])
-    assert.ok(audit.rows.some(row => row.changed_fields.includes('person_id')))
+    const groupAudit = await db.query("select changed_fields from public.circle_audit where entity_type='circle_group_members' and entity_id=$1", [groupA])
+    assert.ok(groupAudit.rows.some(row => row.changed_fields.includes('person_id')))
     await seen(() => successfulSave(editor.client, { groups:[{id:groupA,operation:'delete'}] }))
 
     assert.equal((await save(administrator.client, {relationships:[{...changeLink, closeness:'5'}]}, oldRevision)).error?.code, 'PT409')

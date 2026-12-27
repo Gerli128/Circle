@@ -1,0 +1,1696 @@
+import {
+  directoryChanges,
+  displayName,
+  fromSnapshot,
+} from './directory-data.mjs'
+
+export function mountDirectory({
+  app,
+  modal,
+  role,
+  userId,
+  apply,
+  getPhoto,
+  uploadPhoto,
+  report,
+}) {
+  const $ = (id) => document.getElementById(id)
+  let revision = '0',
+    pending,
+    saving = false,
+    profileId = '',
+    closed = false
+  const canEdit = role !== 'viewer'
+  const administrator = role === 'administrator'
+  let people = [],
+    links = [],
+    view = 'Cards',
+    query = '',
+    filters = {},
+    order = 'name',
+    direction = 1,
+    focusId = ''
+  const fields = {
+    name: 'Name',
+    cn: 'Chinese name',
+    sid: 'Student ID',
+    country: 'Country',
+    year: 'School year',
+    gender: 'Gender',
+    birthday: 'Birthday',
+    birthYear: 'Birth year',
+    room: 'Room (include building)',
+    major: 'Major',
+    group: 'Class',
+    track: 'Track',
+    domestic: 'Domestic',
+  }
+  if (administrator) fields.phone = 'Phone'
+  const types = [
+    'Friends',
+    'Dating',
+    'Roommates',
+    'Classmates',
+    'Family',
+    'Conflict',
+    'Acquaintances',
+  ]
+  const colors = [
+    '#357e6d',
+    '#d95786',
+    '#507ac4',
+    '#ad8536',
+    '#9164ba',
+    '#d84a32',
+    '#889890',
+  ]
+  const pastel = [
+    '#cfe6df',
+    '#ffdfc2',
+    '#e4dbfa',
+    '#dfeaa9',
+    '#cde3fa',
+    '#f8d9dd',
+  ]
+  const esc = (s) =>
+    String(s ?? '').replace(
+      /[&<>"']/g,
+      (c) =>
+        ({
+          '&': '&amp;',
+          '<': '&lt;',
+          '>': '&gt;',
+          '"': '&quot;',
+          "'": '&#39;',
+        })[c],
+    )
+  const norm = (s) =>
+    String(s || '')
+      .trim()
+      .toLowerCase()
+  const person = (id) => people.find((p) => p.id === id)
+  const edges = (id) => links.filter((l) => l.a === id || l.b === id)
+  const other = (l, id) => (l.a === id ? l.b : l.a)
+  const opts = (pairs, val) =>
+    pairs
+      .map(
+        ([v, n]) =>
+          '<option value="' +
+          esc(v) +
+          '" ' +
+          (v === val ? 'selected' : '') +
+          '>' +
+          esc(n) +
+          '</option>',
+      )
+      .join('')
+  const options = (arr, val) =>
+    opts(
+      arr.map((x) => [x, x]),
+      val,
+    )
+  const choose = (val) =>
+    opts(
+      people.map((p) => [
+        p.id,
+        displayName(p) + ' · ' + (p.sid || p.cn || p.year || p.id.slice(0, 5)),
+      ]),
+      val,
+    )
+  function avatar(p) {
+    const name = displayName(p)
+    const photo = p.photoKey && getPhoto(p.photoKey)
+    if (photo) return '<img class=avatar alt="" src="' + esc(photo) + '">'
+    return (
+      '<span class=avatar style="background:' +
+      pastel[name.charCodeAt(0) % 6] +
+      '">' +
+      esc(
+        name
+          .split(/\s+/)
+          .slice(0, 2)
+          .map((n) => n[0])
+          .join('')
+          .toUpperCase(),
+      ) +
+      '</span>'
+    )
+  }
+  const aliases = {
+    name: 'name',
+    person: 'name',
+    id: 'sid',
+    'student id': 'sid',
+    sid: 'sid',
+    'chinese name': 'cn',
+    cn: 'cn',
+    room: 'room',
+    country: 'country',
+    year: 'year',
+    'school year': 'year',
+    gender: 'gender',
+    sex: 'gender',
+    birthday: 'birthday',
+    'birth year': 'birthYear',
+    major: 'major',
+    class: 'group',
+    group: 'group',
+    track: 'track',
+    domestic: 'domestic',
+    phone: 'phone',
+    notes: 'newNote',
+    note: 'newNote',
+  }
+  const newId = () => crypto.randomUUID()
+  let draft = null,
+    networkStop = () => {}
+  function validatePeople(rows) {
+    const ids = new Set()
+    for (const p of rows) {
+      if (p.sid) {
+        if (ids.has(p.sid)) return 'Duplicate student ID: ' + p.sid
+        ids.add(p.sid)
+      }
+      if (p.birthYear && !/^\d{4}$/.test(p.birthYear))
+        return displayName(p) + ': birth year must be YYYY.'
+      if (p.birthday && !valid(p.birthday, p.birthYear))
+        return displayName(p) + ': birthday must be MM-DD.'
+    }
+    return ''
+  }
+  function parseCommand(input) {
+    const raw = input.trim(),
+      add = /^(?:\/add|add(?: person)?)(?=\s|$)/i.test(raw)
+    let body = raw.replace(
+      /^(?:\/add|add(?: person)?|\/update|update)(?=\s|$)\s*/i,
+      '',
+    )
+    // A selector without a colon is accepted: #Mina Park #room: 234.
+    let tags = [...body.matchAll(/#([^#]*?)(?=#|$)/g)],
+      values = {},
+      target = body.split('#')[0].trim()
+    if (!tags.length)
+      throw Error(
+        'Use /add #name: Alex #country: China or /update Alex #room: 234.',
+      )
+    for (const t of tags) {
+      let chunk = t[1].trim(),
+        ix = chunk.indexOf(':')
+      if (ix < 0) {
+        if (target) throw Error('Use only one person selector.')
+        target = chunk.replace(/^name\s+/i, '').trim()
+        continue
+      }
+      let k = aliases[norm(chunk.slice(0, ix)).replace(/[_-]/g, ' ')],
+        v = chunk.slice(ix + 1).trim()
+      if (!k) throw Error('Unknown field: ' + chunk.slice(0, ix))
+      if (Object.hasOwn(values, k)) throw Error('Repeated field: ' + k)
+      values[k] = v
+    }
+    if (add) {
+      if (!values.name && target) values.name = target
+      if (!values.name) throw Error('Add a name with #name: ...')
+      return { add: true, values, p: { id: newId(), name: values.name } }
+    }
+    if (!target && values.name) {
+      target = values.name
+      delete values.name
+    }
+    if (!target) throw Error('Identify the person by full name or student ID.')
+    const identifiers = people.filter((p) => norm(p.sid) === norm(target))
+    let matches = identifiers.length
+      ? identifiers
+      : people.filter((p) =>
+          [p.name, p.cn].some((v) => norm(v) === norm(target)),
+        )
+    if (matches.length !== 1)
+      throw Error(
+        matches.length
+          ? 'Multiple people match. Use a unique student ID.'
+          : 'Person not found. Use /add to create someone.',
+      )
+    if (!Object.keys(values).length)
+      throw Error('Include a field to update, e.g. #room: 234.')
+    return { add: false, values, p: matches[0] }
+  }
+  function commandInput() {
+    query = $('q').value
+    draw()
+  }
+  function commandMode() {
+    return /^(?:#|\/(?:add|update)|add(?: person)?\s|update\s)/i.test(
+      query.trim(),
+    )
+  }
+  function submitCommand() {
+    if (!commandMode()) {
+      draw()
+      return
+    }
+    if (!canEdit) {
+      $('commandStatus').textContent = 'Editor access is required.'
+      return
+    }
+    if (/^\/add\s*$/i.test(query.trim())) return edit()
+    try {
+      const { add, values, p } = parseCommand(query)
+      const next = { ...p, ...values }
+      let ps = add ? [...people, next] : people.map((x) => (x === p ? next : x))
+      let err = validatePeople(ps)
+      if (err) throw Error(err)
+      show(
+        '<h2>' +
+          (add ? 'Create profile' : 'Update profile') +
+          '</h2><p>' +
+          esc(displayName(next)) +
+          '</p><div class=fields>' +
+          Object.entries(values)
+            .map(
+              ([k, v]) =>
+                '<div><small>' +
+                esc(fields[k] || 'Append note') +
+                '</small><div>' +
+                esc(v || '(clear)') +
+                '</div></div>',
+            )
+            .join('') +
+          '</div><button class=primary id=confirmCommand>Confirm ' +
+          (add ? 'creation' : 'changes') +
+          '</button>',
+      )
+      $('confirmCommand').onclick = () => {
+        query = displayName(next)
+        save(ps, links, next.id)
+      }
+    } catch (e) {
+      $('commandStatus').textContent = e.message
+    }
+  }
+  const tableKeys = [...Object.keys(fields), 'newNote']
+  function enterTableEdit() {
+    draft = people.map((p) => ({ ...p }))
+    query = ''
+    filters = {}
+    home()
+  }
+  function leaveTableEdit() {
+    draft = null
+    flush()
+    home()
+  }
+  function appendRow() {
+    draft.push({ id: newId(), name: '' })
+    draw()
+    document.querySelector('.editgrid tbody tr:last-child input')?.focus()
+  }
+  function saveTable() {
+    let ps = draft
+      .filter(
+        (p) =>
+          people.some((base) => base.id === p.id) ||
+          tableKeys.some((k) => String(p[k] || '').trim()),
+      )
+      .map((p) => ({
+        ...p,
+        ...Object.fromEntries(
+          tableKeys.map((k) => [k, String(p[k] || '').trim()]),
+        ),
+      }))
+    const err = validatePeople(ps)
+    if (err) return alert(err)
+    save(ps, links, null, true)
+  }
+  function tableEditor() {
+    return (
+      '<div class=row><span class=grow>' +
+      draft.length +
+      ' rows · edits are staged until saved</span><button data-action="appendRow">＋ Row</button><button data-action="leaveTableEdit">Cancel</button><button class=primary data-action="saveTable">Save changes</button></div><div class="scroll editgrid"><table><thead><tr><th>#</th>' +
+      tableKeys
+        .map((k) => '<th>' + esc(fields[k] || 'Append note') + '</th>')
+        .join('') +
+      '</tr></thead><tbody>' +
+      draft
+        .map(
+          (p, i) =>
+            '<tr><td>' +
+            (i + 1) +
+            '</td>' +
+            tableKeys
+              .map(
+                (k, j) =>
+                  '<td><input aria-label="' +
+                  esc((fields[k] || 'Append note') + ' row ' + (i + 1)) +
+                  '" data-r="' +
+                  i +
+                  '" data-c="' +
+                  j +
+                  '" value="' +
+                  esc(p[k]) +
+                  '"></td>',
+              )
+              .join('') +
+            '</tr>',
+        )
+        .join('') +
+      '</tbody></table></div><p class=muted>Paste a block of cells from Sheets or Excel starting at any cell. New rows are added automatically.</p>'
+    )
+  }
+  function wireGrid(root) {
+    root.oninput = (e) => {
+      let el = e.target
+      if (el.dataset.r !== undefined)
+        draft[Number(el.dataset.r)][tableKeys[Number(el.dataset.c)]] = el.value
+    }
+    root.onpaste = (e) => {
+      let el = e.target
+      if (el.dataset.r === undefined) return
+      let txt = e.clipboardData.getData('text/plain')
+      if (!/[\t\n]/.test(txt)) return
+      e.preventDefault()
+      let r = Number(el.dataset.r),
+        c = Number(el.dataset.c),
+        rows = txt
+          .replace(/\r\n?/g, '\n')
+          .replace(/\n$/, '')
+          .split('\n')
+          .map((x) => x.split('\t'))
+      if (rows.some((row) => row.length > tableKeys.length - c))
+        return alert('Pasted cells exceed the available columns.')
+      rows.forEach((row, i) => {
+        while (draft.length <= r + i) draft.push({ id: newId(), name: '' })
+        row.forEach((value, j) => (draft[r + i][tableKeys[c + j]] = value))
+      })
+      draw()
+      root.querySelector('[data-r="' + r + '"][data-c="' + c + '"]')?.focus()
+    }
+    root.onkeydown = (e) => {
+      let el = e.target
+      if (el.dataset.r === undefined || !['Enter', 'Tab'].includes(e.key))
+        return
+      let r = +el.dataset.r,
+        c = +el.dataset.c
+      if (e.key === 'Enter') {
+        r += e.shiftKey ? -1 : 1
+      } else {
+        c += e.shiftKey ? -1 : 1
+        if (c >= tableKeys.length) {
+          c = 0
+          r++
+        }
+        if (c < 0) {
+          c = tableKeys.length - 1
+          r--
+        }
+      }
+      let next = root.querySelector('[data-r="' + r + '"][data-c="' + c + '"]')
+      if (next) {
+        e.preventDefault()
+        next.focus()
+        next.select()
+      }
+    }
+  }
+
+  function home() {
+    app.classList.toggle('cards-view', view === 'Cards')
+    networkStop()
+    if (!person(focusId)) focusId = ''
+    const tabs = ['Cards', 'Table', 'Network']
+    app.innerHTML =
+      '<nav>' +
+      tabs
+        .map(
+          (v) =>
+            '<button class="' +
+            (view === v ? 'active' : '') +
+            '" data-view="' +
+            v +
+            '" data-action="setView">' +
+            v +
+            '</button>',
+        )
+        .join('') +
+      '<span class=grow></span>' +
+      '</nav>' +
+      (view === 'Cards'
+        ? '<div id=results aria-live=polite></div><div class=search-wrap><form class=searchbox id=commandForm><input id=q value="' +
+          esc(query) +
+          '" placeholder="Search, compare, or /add…" aria-label="Search or command" autocomplete=off data-input="command"><button class=primary aria-label="Submit command">↑</button></form></div>'
+        : view === 'Table'
+          ? '<div class=row><h1 class=grow>Everyone</h1>' +
+            (canEdit && !draft
+              ? '<button class=primary data-action="enterTableEdit">Edit table</button>'
+              : '') +
+            '</div>' +
+            (!draft
+              ? '<div class=filter-toolbar><input class=search id=q aria-label="Filter people" value="' +
+                esc(query) +
+                '" placeholder="Filter people…" data-input="query"><details id=filterMenu><summary>Filters <span id=filterCount></span> ▾</summary><div class=filter-panel>' +
+                ['country', 'year', 'gender', 'major', 'group', 'room']
+                  .map(
+                    (k) =>
+                      '<label>' +
+                      fields[k] +
+                      '<select aria-label="' +
+                      fields[k] +
+                      '" data-filter="' +
+                      k +
+                      '" data-change="filter"><option value="">All</option>' +
+                      options(
+                        [
+                          ...new Set(people.map((p) => p[k]).filter(Boolean)),
+                        ].sort(),
+                        filters[k],
+                      ) +
+                      '</select></label>',
+                  )
+                  .join('') +
+                '<button data-action="clearFilters">Clear filters</button></div></details></div>'
+              : '') +
+            '<div id=results></div>'
+          : '<div class=row><div class=grow><h1>Relationship network</h1><p class=muted>Explore social clusters. People with stronger connections are pulled closer together.</p></div>' +
+            (canEdit
+              ? '<button class=primary data-action="edge">＋ Add connection</button>'
+              : '') +
+            '</div><div id=results></div>')
+    if ($('commandForm'))
+      $('commandForm').onsubmit = (e) => {
+        e.preventDefault()
+        submitCommand()
+      }
+    draw()
+  }
+  function setView(v) {
+    if (draft && !confirm('Discard unsaved table changes?')) return
+    draft = null
+    flush()
+    view = v
+    filters = {}
+    query = ''
+    focusId = ''
+    home()
+  }
+  const words = (s) =>
+    String(s ?? '')
+      .normalize('NFKC')
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .trim()
+  const tokens = (s) => words(s).split(' ').filter(Boolean)
+  const months =
+    'january february march april may june july august september october november december'.split(
+      ' ',
+    )
+  const fillers = new Set(
+    'a an the who what which is are was were be been people person persons ppl student students in on at of to from with for and that those show find me please list all born birthday birthdays takes take taking studies studying study reads doing doing currently have has anyone there room number name whose can you tell about compare versus vs'.split(
+      ' ',
+    ),
+  )
+  const majorGroups = [
+    [
+      'ee',
+      'electrical engineering',
+      'electronic engineering',
+      'electronics engineering',
+      'electrical and electronic engineering',
+      'electrical and electronics engineering',
+      '电子工程',
+      '电机工程',
+    ],
+    ['me', 'mech eng', 'mechanical eng', 'mechanical engineering', '机械工程'],
+    ['ce', 'civil eng', 'civil engineering', '土木工程'],
+    [
+      'cs',
+      'computer science',
+      'computer science and technology',
+      '计算机科学与技术',
+    ],
+    ['ds', 'data science', '数据科学'],
+  ]
+  const genderGroups = [
+    ['female', 'females', 'f', 'woman', 'women', 'girl', 'girls', '女'],
+    ['male', 'males', 'm', 'man', 'men', 'boy', 'boys', '男'],
+  ]
+  function editDistance(a, b) {
+    let d = Array.from({ length: a.length + 1 }, (_, i) => [i])
+    for (let j = 0; j <= b.length; j++) d[0][j] = j
+    for (let i = 1; i <= a.length; i++)
+      for (let j = 1; j <= b.length; j++) {
+        d[i][j] = Math.min(
+          d[i - 1][j] + 1,
+          d[i][j - 1] + 1,
+          d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1),
+        )
+        if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1])
+          d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1)
+      }
+    return d[a.length][b.length]
+  }
+  function monthIndex(t) {
+    let n = months.findIndex(
+      (m) =>
+        m === t || m.slice(0, 3) === t || (t === 'sept' && m === 'september'),
+    )
+    if (n >= 0) return n
+    if (t.length < 4) return -1
+    let close = months
+      .map((m, i) => [i, editDistance(t, m)])
+      .filter((x) => x[1] <= 1)
+    return close.length === 1 ? close[0][0] : -1
+  }
+  function identity(t) {
+    const k = words(t)
+    if (!k) return []
+    let exact = people.filter((p) =>
+      [p.name, p.cn, p.sid].some((v) => words(v) === k),
+    )
+    if (exact.length) return exact
+    return people.filter((p) =>
+      [p.name, p.cn, p.sid].some(
+        (v) => words(v).startsWith(k) || tokens(v).includes(k),
+      ),
+    )
+  }
+  function relationFilter(q) {
+    const rel = q.match(
+      /\b(roommates?|friends?|connected|dating|classmates?|partners?)\s+(?:(?:of|with|to|is)\s+)?(.+)/i,
+    )
+    if (!rel) return null
+    let t = identity(rel[2].trim().replace(/[?？]+$/, ''))
+    if (t.length !== 1) return { test: () => false }
+    let id = t[0],
+      kind = rel[1].toLowerCase(),
+      type = kind.startsWith('room')
+        ? 'Roommates'
+        : kind.startsWith('class')
+          ? 'Classmates'
+          : kind.startsWith('friend')
+            ? 'Friends'
+            : 'Dating'
+    return {
+      test: (p) =>
+        p !== id &&
+        ((type === 'Roommates' &&
+          norm(id.room) &&
+          norm(id.room) === norm(p.room)) ||
+          (type === 'Classmates' &&
+            norm(id.group) &&
+            p.group === id.group &&
+            p.year === id.year) ||
+          edges(id.id).some(
+            (l) =>
+              other(l, id.id) === p.id &&
+              (kind === 'connected' || l.type === type),
+          )),
+    }
+  }
+  function makeSearch(raw) {
+    const q = words(raw)
+    if (!q) return { test: () => true, terms: [] }
+    const exact = people.filter((p) =>
+      [p.name, p.cn, p.sid].some((v) => words(v) === q),
+    )
+    if (exact.length)
+      return { test: (p) => exact.includes(p), terms: [raw.trim()] }
+    const relation = relationFilter(raw.trim())
+    if (relation) return { ...relation, terms: [raw.trim()] }
+    if (/\bmissing birthdays?\b/.test(q))
+      return { test: (p) => !p.birthday, terms: ['Missing birthdays'] }
+    const dict = new Map()
+    function register(key, persons) {
+      if (!key || fillers.has(key)) return
+      if (!dict.has(key)) dict.set(key, new Set())
+      for (const p of persons) dict.get(key).add(p.id)
+    }
+    for (const p of people) {
+      for (const k of [...Object.keys(fields), 'notes']) {
+        const value = words(p[k])
+        if (!value) continue
+        if (k === 'birthday') continue
+        // Full phrases and individual tokens. Long notes only contribute tokens.
+        if (k !== 'notes' && value.split(' ').length <= 8) register(value, [p])
+        for (const word of tokens(value)) register(word, [p])
+      }
+      for (const group of majorGroups)
+        if (group.includes(words(p.major)) || group.includes(words(p.track)))
+          for (const alias of group) register(alias, [p])
+      for (const group of genderGroups)
+        if (group.includes(words(p.gender)))
+          for (const alias of group) register(alias, [p])
+    }
+    // Known categories must filter even if nobody currently matches.
+    for (const group of majorGroups) {
+      const ids = new Set(
+        people
+          .filter((p) =>
+            [p.major, p.track].some((v) =>
+              group.some(
+                (alias) =>
+                  words(v) === alias ||
+                  (alias.includes(' ') &&
+                    (' ' + words(v) + ' ').includes(' ' + alias + ' ')),
+              ),
+            ),
+          )
+          .map((p) => p.id),
+      )
+      for (const alias of group) dict.set(alias, ids)
+    }
+    for (const group of genderGroups) {
+      const ids = new Set(
+        people.filter((p) => group.includes(words(p.gender))).map((p) => p.id),
+      )
+      for (const alias of group) dict.set(alias, ids)
+    }
+    const ts = tokens(q),
+      criteria = [],
+      terms = []
+    for (let i = 0; i < ts.length; ) {
+      const t = ts[i]
+      if (fillers.has(t)) {
+        i++
+        continue
+      }
+      let found = false
+      for (let n = Math.min(8, ts.length - i); n >= 2; n--) {
+        const key = ts.slice(i, i + n).join(' ')
+        if (dict.has(key)) {
+          let ids = dict.get(key)
+          criteria.push((p) => ids.has(p.id))
+          terms.push(key)
+          i += n
+          found = true
+          break
+        }
+      }
+      if (found) continue
+      const m = monthIndex(t)
+      if (m >= 0) {
+        criteria.push((p) => Number(p.birthday?.split('-')[0]) === m + 1)
+        terms.push(months[m])
+        i++
+        continue
+      }
+      if (dict.has(t)) {
+        let ids = dict.get(t)
+        criteria.push((p) => ids.has(p.id))
+        terms.push(t)
+        i++
+        continue
+      }
+      // Prefix matching for live typing; avoid incidental two-letter substring matches.
+      if (t.length >= 3 && i === ts.length - 1 && !/^[0-9]+$/.test(t)) {
+        let ids = new Set()
+        for (const [key, values] of dict)
+          if (key.startsWith(t)) for (const id of values) ids.add(id)
+        if (ids.size) {
+          criteria.push((p) => ids.has(p.id))
+          terms.push(t)
+        }
+      }
+      i++
+    }
+    return {
+      test: (p) => criteria.length > 0 && criteria.every((fn) => fn(p)),
+      terms,
+    }
+  }
+  function match() {
+    const search = makeSearch(query)
+    return people
+      .filter(
+        (p) =>
+          search.test(p) &&
+          Object.entries(filters).every(([k, v]) => !v || p[k] === v),
+      )
+      .sort((a, b) =>
+        !a[order]
+          ? Number(!!b[order])
+          : !b[order]
+            ? -1
+            : direction *
+              a[order].localeCompare(b[order], undefined, { numeric: true }),
+      )
+  }
+  function compareMode() {
+    return /^\/?compare(?:\s|$)/i.test(query.trim())
+  }
+  function compareResults() {
+    const raw = query.trim().replace(/^\/?compare\s*/i, '')
+    if (!raw)
+      return '<p class=empty-hint>Compare two or three people by name or student ID, e.g. compare Mina Park, Leo Silva.</p>'
+    let parts = raw
+      .split(/\s*(?:,|;|＆|&)\s*|\s+(?:and|vs\.?|versus|with)\s+/i)
+      .filter(Boolean)
+    if (parts.length === 1) {
+      // Also accept two or three full names with spaces between them.
+      let remain = words(parts[0]),
+        found = []
+      const names = people
+        .flatMap((p) => [p.name, p.cn, p.sid].filter(Boolean))
+        .sort((a, b) => words(b).length - words(a).length)
+      while (remain) {
+        let n = names.find(
+          (x) => remain === words(x) || remain.startsWith(words(x) + ' '),
+        )
+        if (!n) break
+        found.push(n)
+        remain = remain.slice(words(n).length).trim()
+      }
+      if (!remain && found.length > 1) parts = found
+    }
+    if (parts.length < 2 || parts.length > 3)
+      return '<p class=empty-hint>Enter two or three names separated by commas or “and”.</p>'
+    let matches = parts.map(identity)
+    if (matches.some((x) => x.length !== 1))
+      return (
+        '<p class=empty-hint>' +
+        esc(
+          parts
+            .filter((x, i) => matches[i].length !== 1)
+            .map((x) => '“' + x + '”')
+            .join(', '),
+        ) +
+        ' — use a unique full name or student ID.</p>'
+      )
+    let ps = matches.map((x) => x[0])
+    if (new Set(ps.map((p) => p.id)).size !== ps.length)
+      return '<p class=empty-hint>Choose different people.</p>'
+    return (
+      '<div class=results-head><span>' +
+      ps.length +
+      ' profiles compared</span></div><div class=compare-scroll><div class=compare-grid style="--columns:' +
+      ps.length +
+      '">' +
+      ps
+        .map(
+          (p) =>
+            '<article class=compare-card><div class=compare-person>' +
+            avatar(p) +
+            '<h2>' +
+            esc(displayName(p)) +
+            '</h2><button data-id="' +
+            esc(p.id) +
+            '" data-action="profile">Open profile</button></div>' +
+            Object.entries(fields)
+              .filter(([k]) => k !== 'name')
+              .map(
+                ([k, label]) =>
+                  '<div class=compare-field><small>' +
+                  esc(label) +
+                  '</small><div>' +
+                  esc(p[k] || '—') +
+                  '</div></div>',
+              )
+              .join('') +
+            '<div class=compare-field><small>Notes</small><div>' +
+            esc(p.notes || '—') +
+            '</div></div><div class=compare-field><small>Connections</small><div>' +
+            edges(p.id)
+              .map(
+                (l) =>
+                  esc(displayName(person(other(l, p.id)))) +
+                  ' · ' +
+                  esc(l.type),
+              )
+              .join('<br>') +
+            '</div></div></article>',
+        )
+        .join('') +
+      '</div></div>'
+    )
+  }
+  function draw() {
+    networkStop()
+    const list = match(),
+      keys = Object.keys(fields),
+      root = $('results')
+    if (!root) return
+    root.oninput = root.onpaste = root.onkeydown = null
+    if (view === 'Cards') {
+      if (!query.trim()) {
+        root.innerHTML = ''
+        return
+      }
+      if (compareMode()) {
+        root.innerHTML = compareResults()
+        return
+      }
+      if (commandMode()) {
+        root.innerHTML =
+          '<div class=card-detail><p>Press Enter or ↑ to review changes.</p><small>/add #name: Alex #room: 234<br>/update Alex #room: 235 #notes: Likes chess<br>#Alex #room: 235</small><p id=commandStatus role=alert></p></div>'
+        return
+      }
+      const q = norm(query),
+        direct = list.filter((p) =>
+          [p.name, p.cn, p.sid].some((v) => norm(v) === q),
+        )
+      if (direct.length === 1) {
+        let p = direct[0]
+        root.innerHTML =
+          '<div class=card-detail><div class=profile-top>' +
+          avatar(p) +
+          '<div class=grow><h2>' +
+          esc(displayName(p)) +
+          '</h2><small>' +
+          esc([p.cn, p.country, p.major].filter(Boolean).join(' · ')) +
+          '</small></div><button data-action="profile" data-id="' +
+          esc(p.id) +
+          '" >Open full profile ↗</button></div><div class=fields>' +
+          [
+            ['Student ID', p.sid],
+            ['Room', p.room],
+            ['School year', p.year],
+            ['Birthday', p.birthday],
+            ['Country', p.country],
+            ['Major', p.major],
+          ]
+            .map(
+              ([k, v]) =>
+                '<div><small>' +
+                k +
+                '</small><div>' +
+                esc(v || '—') +
+                '</div></div>',
+            )
+            .join('') +
+          '</div><button data-action="profile" data-id="' +
+          esc(p.id) +
+          '" >View full card</button></div>'
+        return
+      }
+      root.innerHTML =
+        (!list.length
+          ? '<p class=empty-hint>No matching people. Try a name, room, birthday month, or profile field.</p>'
+          : '') +
+        '<div class=results-head><span>' +
+        list.length +
+        ' ' +
+        (list.length === 1 ? 'person' : 'people') +
+        ' found</span><span>Tap a person to expand their card</span></div><div class=result-list>' +
+        list
+          .map(
+            (p) =>
+              '<button class=result-row data-action="profile" data-id="' +
+              esc(p.id) +
+              '" >' +
+              avatar(p) +
+              '<span class=result-main><b>' +
+              esc(displayName(p)) +
+              '</b><small>' +
+              esc(
+                [
+                  p.cn,
+                  p.country,
+                  p.year ? 'Class of ' + p.year : '',
+                  p.room ? 'Room ' + p.room : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · '),
+              ) +
+              '</small></span><span class=pill>View</span></button>',
+          )
+          .join('') +
+        '</div>'
+      return
+    }
+    if (view === 'Table') {
+      if ($('filterCount')) {
+        $('filterCount').textContent =
+          Object.values(filters).filter(Boolean).length || ''
+      }
+      if (draft) {
+        root.innerHTML = tableEditor()
+        wireGrid(root)
+        return
+      }
+      root.innerHTML =
+        '<div class=results-head><span>' +
+        list.length +
+        ' of ' +
+        people.length +
+        ' people</span><span>Click a column to sort · select a row to open</span></div><div class=scroll><table><tr>' +
+        keys
+          .map(
+            (k) =>
+              '<th data-action="sort" data-id="' +
+              esc(k) +
+              '" >' +
+              fields[k] +
+              (order === k ? (direction === 1 ? ' ↑' : ' ↓') : '') +
+              '</th>',
+          )
+          .join('') +
+        '</tr>' +
+        list
+          .map(
+            (p) =>
+              '<tr data-action="profile" data-id="' +
+              esc(p.id) +
+              '" >' +
+              keys.map((k) => '<td>' + esc(p[k] || '—') + '</td>').join('') +
+              '</tr>',
+          )
+          .join('') +
+        '</table></div>'
+      return
+    }
+    root.innerHTML = network(people)
+    startNetwork3D()
+  }
+  function show(html, id = '') {
+    profileId = id
+    modal.innerHTML =
+      '<div class=row><span class=grow></span><button aria-label=Close data-action=close>×</button></div>' +
+      html
+    if (!modal.open) modal.showModal()
+    modal.scrollTop = 0
+  }
+  function profile(id) {
+    const p = person(id)
+    if (!p) {
+      modal.close()
+      return
+    }
+    const editButton = canEdit
+      ? '<button data-action=edit data-id="' +
+        esc(id) +
+        '">Edit profile</button>'
+      : ''
+    const notes = p.noteRows
+      .map((n) => {
+        const change = administrator || (canEdit && n.author_id === userId)
+        return (
+          '<article class=directory-note><p>' +
+          esc(n.note_text) +
+          '</p><small>' +
+          new Date(n.updated_at).toLocaleDateString() +
+          '</small>' +
+          (change
+            ? ' <button data-action=editNote data-id="' +
+              esc(id) +
+              '" data-note="' +
+              esc(n.id) +
+              '">Edit note</button>'
+            : '') +
+          '</article>'
+        )
+      })
+      .join('')
+    const addNote = canEdit
+      ? '<button data-action=editNote data-id="' +
+        esc(id) +
+        '">Add note</button>'
+      : ''
+    const connections = edges(id)
+      .map(
+        (l) =>
+          '<p><button data-action=profile data-id="' +
+          esc(other(l, id)) +
+          '">' +
+          esc(displayName(person(other(l, id)))) +
+          '</button> <button data-action=edge data-id="' +
+          esc(l.id) +
+          '">' +
+          esc(l.type) +
+          ' · ' +
+          esc(l.level) +
+          '/5</button></p>',
+      )
+      .join('')
+    const addLink = canEdit
+      ? '<button data-action=connect data-id="' +
+        esc(id) +
+        '">＋ Connection</button> '
+      : ''
+    show(
+      avatar(p) +
+        '<h2>' +
+        esc(displayName(p)) +
+        '</h2>' +
+        editButton +
+        '<hr><div class=fields>' +
+        Object.entries(fields)
+          .filter(([k]) => k !== 'name' || !p.name)
+          .map(
+            ([k, n]) =>
+              '<div><small>' +
+              n +
+              '</small><div>' +
+              esc(p[k] || '—') +
+              '</div></div>',
+          )
+          .join('') +
+        '</div><section class=warm><h2>Notes</h2>' +
+        notes +
+        addNote +
+        '</section><h2>Connections</h2>' +
+        connections +
+        addLink +
+        '<button data-action=focus data-id="' +
+        esc(id) +
+        '">Show circle</button>',
+      id,
+    )
+  }
+  function editNote(personId, noteId) {
+    const existing = person(personId)?.noteRows.find((n) => n.id === noteId)
+    show(
+      '<h2>' +
+        (existing ? 'Edit note' : 'Add note') +
+        '</h2><form id=noteForm><textarea name=note aria-label=Note required maxlength=10000>' +
+        esc(existing?.note_text) +
+        '</textarea><button class=primary>Save note</button> ' +
+        (existing
+          ? '<button type=button id=deleteNote>Delete note</button>'
+          : '') +
+        '</form>',
+    )
+    $('noteForm').onsubmit = (event) => {
+      event.preventDefault()
+      const text = new FormData(event.target).get('note').trim()
+      if (!text) return
+      void save(people, links, personId, false, [
+        {
+          id: existing?.id || newId(),
+          operation: 'upsert',
+          person_id: personId,
+          note_text: text,
+        },
+      ])
+    }
+    if (existing)
+      $('deleteNote').onclick = () => {
+        if (confirm('Delete this note?'))
+          void save(people, links, personId, false, [
+            { id: existing.id, operation: 'delete' },
+          ])
+      }
+  }
+  function edit(id) {
+    if (!canEdit) return
+    let p = person(id) || {}
+    show(
+      '<h2>' +
+        (id ? 'Edit profile' : 'New person') +
+        '</h2><form id=editor><div class=fields>' +
+        Object.entries(fields)
+          .map(
+            ([k, n]) =>
+              '<label>' +
+              n +
+              '<input name="' +
+              k +
+              '" value="' +
+              esc(p[k]) +
+              '" ' +
+              (k === 'birthday'
+                ? 'placeholder="MM-DD"'
+                : k === 'birthYear'
+                  ? 'pattern="[0-9]{4}"'
+                  : '') +
+              '></label>',
+          )
+          .join('') +
+        '</div><label>Photo<input type=file id=pic accept="image/png,image/jpeg,image/webp"></label><input type=checkbox id=remove> Remove photo<hr><button class=primary>Save profile</button> ' +
+        (administrator && id
+          ? '<button type=button id=del>Delete person</button>'
+          : '') +
+        '</form>',
+    )
+    if ($('del'))
+      $('del').onclick = () => {
+        if (confirm('Delete this person, notes and connections?'))
+          save(
+            people.filter((x) => x !== p),
+            links.filter((l) => l.a !== id && l.b !== id),
+          )
+      }
+    $('editor').onsubmit = async (e) => {
+      e.preventDefault()
+      let x = {
+        ...p,
+        ...Object.fromEntries(new FormData(e.target)),
+        id: id || crypto.randomUUID(),
+      }
+      for (let k in fields) x[k] = x[k].trim()
+      if (x.sid && people.some((y) => y !== p && y.sid === x.sid))
+        return alert('Enter a unique student ID if known.')
+      if (x.birthday && !valid(x.birthday, x.birthYear))
+        return alert('Use a valid MM-DD birthday.')
+      if ($('remove').checked) x.photoKey = null
+      let f = $('pic').files[0]
+      if (f)
+        try {
+          let img = await createImageBitmap(f),
+            c = document.createElement('canvas'),
+            s = Math.min(img.width, img.height)
+          c.width = c.height = 200
+          c.getContext('2d').drawImage(
+            img,
+            (img.width - s) / 2,
+            (img.height - s) / 2,
+            s,
+            s,
+            0,
+            0,
+            200,
+            200,
+          )
+          const blob = await new Promise((resolve) =>
+            c.toBlob(resolve, 'image/jpeg', 0.8),
+          )
+          x.photoKey = await uploadPhoto(blob)
+        } catch (error) {
+          return alert(error.message || 'Choose a valid photo.')
+        }
+      save([...people.filter((y) => y !== p), x], links, x.id)
+    }
+  }
+  function valid(b, y) {
+    let s = (y || '2000') + '-' + b,
+      d = new Date(s)
+    return !isNaN(d) && d.toISOString().slice(0, 10) === s
+  }
+  function edge(id, a) {
+    if (people.length < 2) return alert('Add two people first.')
+    let l = links.find((x) => x.id === id) || {
+      a: a || people[0].id,
+      level: '3',
+    }
+    if (!canEdit) {
+      show(
+        '<h2>' +
+          esc(l.type) +
+          '</h2><p>' +
+          esc(displayName(person(l.a))) +
+          ' · ' +
+          esc(displayName(person(l.b))) +
+          '</p><p>Closeness ' +
+          esc(l.level) +
+          '/5</p><p>' +
+          esc(l.description) +
+          '</p>',
+      )
+      return
+    }
+    show(
+      '<h2>Connection</h2><form id=connection><label>Person A<select name=a>' +
+        choose(l.a) +
+        '</select></label><label>Person B<select name=b>' +
+        choose(l.b || people.find((p) => p.id !== l.a).id) +
+        '</select></label><label>Relationship<select name=type>' +
+        options(types, l.type) +
+        '</select></label><label>Closeness · 1 distant to 5 closest<select name=level>' +
+        options(['1', '2', '3', '4', '5'], l.level) +
+        '</select></label><label>Description<textarea name=description maxlength=4000>' +
+        esc(l.description) +
+        '</textarea></label><p>Visible to all members. Only record connections both people agree to share.</p><button class=primary>Save connection</button> ' +
+        (id && (administrator || l.author === userId)
+          ? '<button type=button id=del>Remove</button>'
+          : '') +
+        '</form>',
+    )
+    let rest = links.filter((x) => x !== l)
+    if ($('del'))
+      $('del').onclick = () => {
+        if (confirm('Remove this connection?')) save(people, rest)
+      }
+    $('connection').onsubmit = (e) => {
+      e.preventDefault()
+      let x = Object.fromEntries(new FormData(e.target))
+      if (
+        x.a === x.b ||
+        rest.some(
+          (y) =>
+            y.type === x.type &&
+            [y.a, y.b].includes(x.a) &&
+            [y.a, y.b].includes(x.b),
+        )
+      )
+        return alert('Choose two different people and a new connection.')
+      save(people, [...rest, { ...x, id: id || crypto.randomUUID() }])
+    }
+  }
+  function network(list) {
+    list = list.filter(
+      (p) =>
+        !focusId ||
+        p.id === focusId ||
+        edges(focusId).some((l) => other(l, focusId) === p.id),
+    )
+    const filtered = new Map(list.map((p) => [p.id, p]))
+    let nodes = [...filtered.values()],
+      edgesNow = links.filter((l) => filtered.has(l.a) && filtered.has(l.b))
+    const legend = types
+      .map((t, i) => '<span style="color:' + colors[i] + '">● ' + t + '</span>')
+      .join('')
+    return (
+      '<div class=network-tools><select aria-label="Focus person" data-change="focus"><option value="">All people</option>' +
+      choose(focusId) +
+      '</select><button data-action="resetNetwork">Reset view</button><span class=grow></span><span class=muted>' +
+      nodes.length +
+      ' people · ' +
+      edgesNow.length +
+      ' relationships</span></div><div class=legend>' +
+      legend +
+      '</div><div class=network-shell><canvas id=network3d aria-label="Interactive three-dimensional relationship network"></canvas></div><div class=network-note>Drag to rotate · scroll or pinch to zoom · select a node to open a profile. Closer relationships have thicker links. Groups form naturally from the manually recorded connections.</div>'
+    )
+  }
+  function resetNetwork() {
+    focusId = ''
+    draw()
+  }
+  function startNetwork3D() {
+    const canvas = $('network3d')
+    if (!canvas) return
+    const ctx = canvas.getContext('2d'),
+      box = canvas.getBoundingClientRect(),
+      dpr = Math.min(devicePixelRatio || 1, 2)
+    canvas.width = box.width * dpr
+    canvas.height = box.height * dpr
+    ctx.scale(dpr, dpr)
+    const W = box.width,
+      H = box.height,
+      ps = people.filter(
+        (p) =>
+          !focusId ||
+          p.id === focusId ||
+          edges(focusId).some((l) => other(l, focusId) === p.id),
+      ),
+      ids = new Set(ps.map((p) => p.id)),
+      es = links.filter((l) => ids.has(l.a) && ids.has(l.b))
+    const n = ps.length,
+      pts = ps.map((p, i) => {
+        let a = i * 2.399963,
+          r = 105 + Math.sqrt(i + 1) * 23
+        return {
+          p,
+          x: Math.cos(a) * r,
+          y: Math.sin(a * 1.31) * r * 0.7,
+          z: Math.sin(a) * r * 0.8,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+        }
+      }),
+      byId = new Map(pts.map((v) => [v.p.id, v]))
+    let rotX = -0.28,
+      rotY = 0.25,
+      zoom = 1,
+      drag = null,
+      raf = 0,
+      selected = null,
+      dirty = true
+    const pointers = new Map()
+    let pinch = 0
+    // Seed the layout by graph communities, then relax connected nodes toward one another.
+    for (
+      let k = 0;
+      k < Math.min(150, Math.max(20, Math.floor(18000000 / (n * n || 1))));
+      k++
+    ) {
+      for (let i = 0; i < n; i++)
+        for (let j = i + 1; j < n; j++) {
+          let a = pts[i],
+            b = pts[j],
+            dx = a.x - b.x,
+            dy = a.y - b.y,
+            dz = a.z - b.z,
+            d2 = dx * dx + dy * dy + dz * dz + 1,
+            f = 5000 / d2 / Math.sqrt(d2)
+          a.vx += dx * f * 0.12
+          a.vy += dy * f * 0.12
+          a.vz += dz * f * 0.12
+          b.vx -= dx * f * 0.12
+          b.vy -= dy * f * 0.12
+          b.vz -= dz * f * 0.12
+        }
+      for (const e of es) {
+        let a = byId.get(e.a),
+          b = byId.get(e.b)
+        if (!a || !b) continue
+        let dx = b.x - a.x,
+          dy = b.y - a.y,
+          dz = b.z - a.z,
+          d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1,
+          target =
+            e.type === 'Conflict' ? 240 : 45 + (5 - Number(e.level)) * 30,
+          f = ((d - target) * 0.075) / d
+        a.vx += dx * f
+        a.vy += dy * f
+        a.vz += dz * f
+        b.vx -= dx * f
+        b.vy -= dy * f
+        b.vz -= dz * f
+      }
+      for (const a of pts) {
+        a.vx += -a.x * 0.0008
+        a.vy += -a.y * 0.0008
+        a.vz += -a.z * 0.0008
+        let speed = Math.hypot(a.vx, a.vy, a.vz),
+          cap = Math.min(1, 12 / (speed || 1))
+        a.x += a.vx * cap
+        a.y += a.vy * cap
+        a.z += a.vz * cap
+        a.vx *= 0.82
+        a.vy *= 0.82
+        a.vz *= 0.82
+      }
+    }
+    const radius = Math.max(1, ...pts.map((a) => Math.hypot(a.x, a.y, a.z))),
+      fit = Math.min(
+        1,
+        Math.max(0.03, (Math.min(W, H) / 2 - 40) / (radius * 1.35)),
+      )
+    function project(a) {
+      let cy = Math.cos(rotY),
+        sy = Math.sin(rotY),
+        cx = Math.cos(rotX),
+        sx = Math.sin(rotX),
+        x = a.x * cy - a.z * sy,
+        z = a.x * sy + a.z * cy,
+        y = a.y * cx - z * sx
+      z = a.y * sx + z * cx
+      let depth = 1 / (1 + z / (radius * 3))
+      return {
+        x: W / 2 + x * depth * zoom * fit,
+        y: H / 2 + y * depth * zoom * fit,
+        z,
+        scale: depth * zoom * Math.sqrt(fit),
+      }
+    }
+    function frame() {
+      if (!canvas.isConnected) return
+      if (!dirty) {
+        raf = requestAnimationFrame(frame)
+        return
+      }
+      dirty = false
+      ctx.clearRect(0, 0, W, H)
+      let projected = new Map(pts.map((a) => [a.p.id, project(a)]))
+      // soft depth grid / ambient points
+      for (let i = 0; i < 70; i++) {
+        let x = (i * 97) % W,
+          y = (i * 151) % H
+        ctx.fillStyle = 'rgba(190,210,195,.10)'
+        ctx.fillRect(x, y, 1, 1)
+      }
+      for (const e of es) {
+        let a = projected.get(e.a),
+          b = projected.get(e.b)
+        if (!a || !b) continue
+        let c = colors[types.indexOf(e.type)] || '#8b9991'
+        ctx.beginPath()
+        ctx.moveTo(a.x, a.y)
+        ctx.lineTo(b.x, b.y)
+        ctx.strokeStyle = c
+        ctx.globalAlpha = 0.22 + Number(e.level) * 0.095
+        ctx.lineWidth =
+          (0.6 + Number(e.level) * 0.62) * Math.min(a.scale, b.scale)
+        ctx.stroke()
+        ctx.globalAlpha = 1
+      }
+      let sorted = [...pts].sort(
+        (a, b) => projected.get(b.p.id).z - projected.get(a.p.id).z,
+      )
+      for (const a of sorted) {
+        let q = projected.get(a.p.id),
+          r = Math.max(4.5, 8 * q.scale),
+          active = selected === a.p.id || focusId === a.p.id
+        ctx.beginPath()
+        ctx.arc(q.x, q.y, r + (active ? 3 : 0), 0, Math.PI * 2)
+        ctx.fillStyle = active ? '#d7f5a5' : '#c5d4cc'
+        ctx.shadowColor = active ? '#d7f5a5' : '#8ab4a0'
+        ctx.shadowBlur = active ? 20 : 10
+        ctx.fill()
+        ctx.shadowBlur = 0
+        ctx.lineWidth = 1.3
+        ctx.strokeStyle = '#263a32'
+        ctx.stroke()
+        if (q.scale > 0.58) {
+          ctx.font = 11 * q.scale + 1 + 'px Inter,system-ui'
+          ctx.textAlign = 'center'
+          ctx.fillStyle = '#e0e7e2'
+          ctx.fillText(
+            displayName(a.p).length > 19
+              ? displayName(a.p).slice(0, 18) + '…'
+              : displayName(a.p),
+            q.x,
+            q.y + r + 14 * q.scale,
+          )
+        }
+      }
+      raf = requestAnimationFrame(frame)
+    }
+    frame()
+    canvas.onpointerdown = (e) => {
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+      if (pointers.size === 1)
+        drag = { x: e.clientX, y: e.clientY, moved: false }
+      else {
+        drag = null
+        const [a, b] = pointers.values()
+        pinch = Math.hypot(a.x - b.x, a.y - b.y)
+      }
+      canvas.setPointerCapture(e.pointerId)
+    }
+    canvas.onpointermove = (e) => {
+      if (!pointers.has(e.pointerId)) return
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+      if (pointers.size === 2) {
+        const [a, b] = pointers.values(),
+          d = Math.hypot(a.x - b.x, a.y - b.y)
+        if (pinch > 0) zoom = Math.max(0.45, Math.min(3, (zoom * d) / pinch))
+        pinch = d
+        dirty = true
+        return
+      }
+      if (!drag) return
+      const dx = e.clientX - drag.x,
+        dy = e.clientY - drag.y
+      if (Math.abs(dx) + Math.abs(dy) > 2) drag.moved = true
+      rotY += dx * 0.008
+      rotX = Math.max(-1.4, Math.min(1.4, rotX + dy * 0.008))
+      drag.x = e.clientX
+      drag.y = e.clientY
+      dirty = true
+    }
+    canvas.onpointerup = (e) => {
+      if (pointers.size === 1 && drag && !drag.moved) {
+        let rect = canvas.getBoundingClientRect(),
+          x = e.clientX - rect.left,
+          y = e.clientY - rect.top,
+          best = null,
+          dist = 24
+        for (const a of pts) {
+          let q = project(a),
+            d = Math.hypot(q.x - x, q.y - y)
+          if (d < dist) {
+            dist = d
+            best = a.p
+          }
+        }
+        if (best) {
+          selected = best.id
+          dirty = true
+          profile(best.id)
+        }
+      }
+      pointers.delete(e.pointerId)
+      drag = null
+      pinch = 0
+    }
+    canvas.onpointercancel = () => {
+      pointers.clear()
+      drag = null
+      pinch = 0
+    }
+    canvas.onwheel = (e) => {
+      e.preventDefault()
+      zoom = Math.max(0.45, Math.min(3, zoom * (e.deltaY > 0 ? 0.92 : 1.08)))
+      dirty = true
+    }
+    canvas.oncontextmenu = (e) => e.preventDefault()
+    const resize = () => {
+      if (canvas.isConnected) {
+        networkStop()
+        startNetwork3D()
+      }
+    }
+    window.addEventListener('resize', resize)
+    networkStop = () => {
+      cancelAnimationFrame(raf)
+      window.removeEventListener('resize', resize)
+    }
+  }
+
+  function flush() {
+    if (closed || saving || draft || (modal.open && !profileId) || !pending)
+      return
+    const next = pending
+    pending = null
+    const focusedProfile = profileId
+    revision = next.revision
+    ;({ people, links } = fromSnapshot(next))
+    if ($('results')) {
+      for (const select of app.querySelectorAll('[data-filter]')) {
+        const key = select.dataset.filter
+        select.innerHTML =
+          '<option value="">All</option>' +
+          options(
+            [...new Set(people.map((p) => p[key]).filter(Boolean))].sort(),
+            filters[key],
+          )
+      }
+      draw()
+    } else home()
+    if (focusedProfile && modal.open) profile(focusedProfile)
+    report('')
+  }
+
+  async function save(
+    nextPeople,
+    nextLinks,
+    id,
+    tableSaved = false,
+    notes = [],
+  ) {
+    if (!canEdit || saving || closed) return
+    const changes = directoryChanges(
+      { people, links },
+      { people: nextPeople, links: nextLinks },
+      administrator,
+      notes,
+    )
+    if (!Object.values(changes).some((rows) => rows.length)) {
+      if (tableSaved) leaveTableEdit()
+      if (modal.open) modal.close()
+      return report('No changes to save.')
+    }
+    saving = true
+    report('Saving…')
+    try {
+      const committed = await apply(revision, changes)
+      if (closed) return
+      if (!pending || BigInt(committed.revision) >= BigInt(pending.revision))
+        pending = committed
+      if (tableSaved) draft = null
+      modal.close()
+      profileId = ''
+      saving = false
+      flush()
+      if (tableSaved || id) home()
+      if (id && person(id)) profile(id)
+      report('Saved.')
+    } catch (error) {
+      report(error.message, true)
+      if (modal.open) {
+        let message = modal.querySelector('[data-save-error]')
+        if (!message) {
+          message = document.createElement('p')
+          message.dataset.saveError = ''
+          message.setAttribute('role', 'alert')
+          modal.append(message)
+        }
+        message.textContent = error.message
+      }
+    } finally {
+      saving = false
+      flush()
+    }
+  }
+
+  const actions = {
+    appendRow,
+    leaveTableEdit,
+    saveTable,
+    enterTableEdit,
+    resetNetwork,
+    setView: (element) => setView(element.dataset.view),
+    profile: (element) => profile(element.dataset.id),
+    edit: (element) => edit(element.dataset.id),
+    editNote: (element) => editNote(element.dataset.id, element.dataset.note),
+    edge: (element) => edge(element.dataset.id),
+    connect: (element) => edge(null, element.dataset.id),
+    close: () => modal.close(),
+    clearFilters: () => {
+      filters = {}
+      home()
+    },
+    sort: (element) => {
+      direction = order === element.dataset.id ? -direction : 1
+      order = element.dataset.id
+      draw()
+    },
+    focus: (element) => {
+      view = 'Network'
+      focusId = element.dataset.id
+      query = ''
+      filters = {}
+      modal.close()
+      home()
+    },
+  }
+  const click = (event) => {
+    const target = event.target.closest('[data-action]')
+    if (target && Object.hasOwn(actions, target.dataset.action))
+      actions[target.dataset.action](target)
+  }
+  const input = (event) => {
+    if (event.target.dataset.input === 'command') commandInput()
+    if (event.target.dataset.input === 'query') {
+      query = event.target.value
+      draw()
+    }
+  }
+  const change = (event) => {
+    const element = event.target
+    if (element.dataset.change === 'filter')
+      filters[element.dataset.filter] = element.value
+    else if (element.dataset.change === 'focus') focusId = element.value
+    else return
+    draw()
+  }
+  const close = () => {
+    if (!modal.open) profileId = ''
+    flush()
+  }
+  app.addEventListener('click', click)
+  app.addEventListener('input', input)
+  app.addEventListener('change', change)
+  modal.addEventListener('click', click)
+  modal.addEventListener('close', close)
+
+  return {
+    receive(next) {
+      if (
+        BigInt(next.revision) <= BigInt(pending?.revision ?? revision) &&
+        $('results')
+      )
+        return
+      pending = next
+      if (!saving && (draft || (modal.open && !profileId)))
+        report('Updates are waiting. Finish or cancel this edit to see them.')
+      flush()
+    },
+    photoReady() {
+      if (!closed && !draft && (!modal.open || profileId)) {
+        draw()
+        if (profileId && modal.open) profile(profileId)
+      }
+    },
+    dispose() {
+      closed = true
+      networkStop()
+      app.removeEventListener('click', click)
+      app.removeEventListener('input', input)
+      app.removeEventListener('change', change)
+      modal.removeEventListener('click', click)
+      modal.removeEventListener('close', close)
+      modal.close()
+      modal.innerHTML = ''
+      app.innerHTML = ''
+    },
+  }
+}

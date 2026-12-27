@@ -1,0 +1,356 @@
+import { createClient } from '@supabase/supabase-js'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { createRoot } from 'react-dom/client'
+import { mountDirectory } from './directory.mjs'
+import './circle.css'
+
+type Session = { accessToken: string; expiresAt: number; userId: string }
+type Role = 'administrator' | 'editor' | 'viewer'
+type Access = { role: Role | null; unlocked: boolean }
+type Account = { user_id: string; email: string; role: Role | null; status: 'active' | 'disabled' | null }
+type Snapshot = { revision: string; people: unknown[]; notes: unknown[]; relationships: unknown[] }
+
+const url = import.meta.env.VITE_SUPABASE_URL
+const publishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY
+let session: Session | null = null
+const client = url && publishableKey ? createClient(url, publishableKey, {
+  accessToken: async () => session?.accessToken ?? null,
+}) : null
+const sessionBus = typeof BroadcastChannel === 'function' ? new BroadcastChannel('circle-session') : null
+
+async function sessionRequest(action: string, input: Record<string, string> = {}): Promise<Session | null> {
+  const request = async () => {
+    const response = await fetch('/api/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, ...input }),
+    })
+    if (response.status === 401 && action === 'refresh') return null
+    const result = await response.json()
+    if (!response.ok) throw new Error(result.error)
+    return action === 'logout' ? null : result
+  }
+  return navigator.locks ? navigator.locks.request('circle-session', request) : request()
+}
+
+async function rpc<T>(name: string, args = {}): Promise<T> {
+  if (!client) throw new Error('Circle is not configured.')
+  const { data, error } = await client.rpc(name, args)
+  if (error) {
+    const message = error.code === 'PT409' ? 'Someone else saved changes. Copy any edits you need, then cancel and reopen the record.'
+      : error.code === '23505' ? 'That student ID or relationship is already in use.'
+      : ['23502', '23503', '23514', '22P02', '22003'].includes(error.code) ? 'A value or reference is invalid. Check the form and try again.'
+      : error.code?.startsWith('PT4') ? error.message : 'Circle could not complete the request. Try again.'
+    throw Object.assign(new Error(message), { code: error.code })
+  }
+  return data as T
+}
+
+function Accounts({ close }: { close: () => void }) {
+  const [accounts, setAccounts] = useState<Account[]>([])
+  const [notice, setNotice] = useState('Loading accounts…')
+  const [saving, setSaving] = useState(false)
+  const load = useCallback(() => rpc<Account[]>('circle_accounts').then(records => {
+    setAccounts(records)
+    setNotice('')
+  }).catch(error => setNotice(error.message)), [])
+  useEffect(() => { void load() }, [load])
+
+  async function save(event: FormEvent<HTMLFormElement>, account: Account) {
+    event.preventDefault()
+    const fields = Object.fromEntries(new FormData(event.currentTarget))
+    setSaving(true)
+    try {
+      await rpc('circle_manage_member', { target: account.user_id, new_role: fields.role, new_status: fields.status })
+      await load()
+      setNotice('Account saved.')
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Account update failed.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return <main>
+    <div className="row"><h1 className="grow">Accounts</h1><button onClick={close}>Back to directory</button></div>
+    <p>Approve or manage accounts provisioned in Supabase Auth.</p>
+    <p aria-live="polite">{notice}</p>
+    {accounts.map(account => <form className="account-row" key={account.user_id} onSubmit={event => void save(event, account)}>
+      <strong>{account.email}</strong>
+      <label>Role<select name="role" defaultValue={account.role ?? 'viewer'}>
+        <option value="viewer">Viewer</option><option value="editor">Editor</option><option value="administrator">Administrator</option>
+      </select></label>
+      <label>Status<select name="status" defaultValue={account.status ?? 'disabled'}>
+        <option value="disabled">{account.role ? 'Disabled' : 'Pending approval'}</option><option value="active">Active</option>
+      </select></label>
+      <button disabled={saving}>Save account</button>
+    </form>)}
+  </main>
+}
+
+function Directory({ role, userId, checkAccess }: { role: Role; userId: string; checkAccess: () => Promise<boolean> }) {
+  const surface = useRef<HTMLElement>(null)
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [notice, setNotice] = useState({ message: '', error: false })
+  const [sync, setSync] = useState('Connecting…')
+  const [loaded, setLoaded] = useState(false)
+  const [retry, setRetry] = useState(0)
+  useEffect(() => {
+    if (!client || !surface.current || !dialog.current) return
+    const supabase = client
+    let disposed = false
+    let request: Promise<void> | undefined
+    let reloadAgain = false
+    let subscribed = false
+    let hasSnapshot = false
+    const photos = new Map<string, string | null>()
+    const report = (message: string, error = false) => { if (!disposed) setNotice({ message, error }) }
+    const directory = mountDirectory({
+      app: surface.current, modal: dialog.current, role, userId, report,
+      getPhoto(key: string) {
+        if (!photos.has(key)) {
+          photos.set(key, null)
+          void supabase.storage.from('circle-photos').download(key).then(({ data }) => {
+            if (!disposed && data) {
+              photos.set(key, URL.createObjectURL(data))
+              directory.photoReady()
+            } else if (!disposed) {
+              // Retry after the next refresh, without repeatedly requesting the key while drawing.
+              setTimeout(() => { if (!disposed && photos.get(key) === null) photos.delete(key) }, 5000)
+            }
+          })
+        }
+        return photos.get(key)
+      },
+      async uploadPhoto(blob: Blob) {
+        const key = `${userId}/${crypto.randomUUID()}.jpg`
+        const { error } = await supabase.storage.from('circle-photos').upload(key, blob, { contentType: 'image/jpeg', upsert: false })
+        if (error) throw new Error('The photo could not be uploaded.')
+        return key
+      },
+      async apply(expected_revision: string, changes: unknown) {
+        let committed: string
+        try {
+          committed = await rpc<string>('circle_apply', { expected_revision, changes })
+        } catch (error) {
+          void reload()
+          throw error
+        }
+        try {
+          return await rpc<Snapshot>('circle_snapshot')
+        } catch {
+          void reload()
+          throw new Error(`Saved as revision ${committed}. The latest directory could not be loaded yet.`)
+        }
+      },
+    })
+
+    function reload() {
+      if (request) {
+        reloadAgain = true
+        return request
+      }
+      request = (async () => {
+        try {
+          const snapshot = await rpc<Snapshot>('circle_snapshot')
+          if (disposed) return
+          directory.receive(snapshot)
+          hasSnapshot = true
+          setLoaded(true)
+          setSync(subscribed ? 'Live' : 'Reconnecting…')
+        } catch {
+          if (disposed) return
+          setSync('Sync unavailable')
+          if (!hasSnapshot) report('Could not load the directory.', true)
+          await checkAccess()
+        }
+      })().finally(() => {
+        request = undefined
+        if (reloadAgain && !disposed) {
+          reloadAgain = false
+          void reload()
+        }
+      })
+      return request
+    }
+
+    setLoaded(false)
+    setSync('Connecting…')
+    report('')
+    const channel = supabase.channel('circle-directory')
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'circle_revision' }, () => { void reload() })
+    void supabase.realtime.setAuth(session?.accessToken).then(() => {
+      if (disposed) return
+      channel.subscribe(status => {
+        if (disposed) return
+        subscribed = status === 'SUBSCRIBED'
+        setSync(subscribed ? 'Live' : 'Reconnecting…')
+        if (subscribed) void reload()
+      })
+    })
+    void reload()
+    const fallback = window.setInterval(() => {
+      void checkAccess().then(ok => { if (ok && !disposed) void reload() })
+    }, 15000)
+    const online = () => { void reload() }
+    const offline = () => { if (!disposed) setSync('Offline') }
+    window.addEventListener('online', online)
+    window.addEventListener('offline', offline)
+    return () => {
+      disposed = true
+      clearInterval(fallback)
+      window.removeEventListener('online', online)
+      window.removeEventListener('offline', offline)
+      void supabase.removeChannel(channel)
+      for (const value of photos.values()) if (value) URL.revokeObjectURL(value)
+      directory.dispose()
+    }
+  }, [role, userId, checkAccess, retry])
+
+  return <>
+    <div className="sync-line">
+      <span aria-live="polite">{loaded ? sync : 'Loading directory…'}</span>
+      {notice.message && <span role={notice.error ? 'alert' : 'status'}>{notice.message}</span>}
+      {!loaded && notice.error && <button onClick={() => setRetry(value => value + 1)}>Retry</button>}
+    </div>
+    <main id="app" ref={surface} />
+    <dialog ref={dialog} />
+  </>
+}
+
+function App() {
+  const [current, setCurrent] = useState<Session | null>(null)
+  const [access, setAccess] = useState<Access | null>(null)
+  const [busy, setBusy] = useState(true)
+  const [notice, setNotice] = useState('')
+  const [accounts, setAccounts] = useState(false)
+
+  const setSession = useCallback((value: Session | null) => {
+    session = value
+    setCurrent(value)
+    if (!value) {
+      setAccess(null)
+      setAccounts(false)
+    }
+    void client?.realtime.setAuth(value?.accessToken)
+  }, [])
+
+  const checkAccess = useCallback(async () => {
+    if (!session) return false
+    const userId = session.userId
+    try {
+      const next = await rpc<Access>('circle_access')
+      if (session?.userId !== userId) return false
+      setAccess(next)
+      return next.unlocked
+    } catch {
+      return false
+    }
+  }, [])
+
+  const refresh = useCallback(async () => {
+    const next = await sessionRequest('refresh')
+    setSession(next)
+    if (next) await checkAccess()
+  }, [checkAccess, setSession])
+
+  useEffect(() => {
+    if (!client) {
+      setNotice('Set the Supabase URL and publishable key to use Circle.')
+      setBusy(false)
+      return
+    }
+    void refresh().catch(error => setNotice(error.message)).finally(() => setBusy(false))
+    const signOutOtherTab = () => { setSession(null); setNotice('Signed out.') }
+    sessionBus?.addEventListener('message', signOutOtherTab)
+    return () => sessionBus?.removeEventListener('message', signOutOtherTab)
+  }, [refresh, setSession])
+
+  useEffect(() => {
+    if (!current) return
+    const timer = window.setInterval(() => {
+      if (Date.now() < (current.expiresAt - 60) * 1000) return
+      void refresh().catch(error => setNotice(error.message))
+    }, 15000)
+    return () => clearInterval(timer)
+  }, [current, refresh])
+
+  async function signIn(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const form = event.currentTarget
+    const { email, password } = Object.fromEntries(new FormData(form))
+    setBusy(true)
+    setNotice('')
+    try {
+      setSession(await sessionRequest('login', { email: String(email), password: String(password) }))
+      form.reset()
+      await checkAccess()
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Sign-in failed.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function unlock(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const form = event.currentTarget
+    setBusy(true)
+    setNotice('')
+    try {
+      const ok = await rpc<boolean>('circle_unlock', { password: new FormData(form).get('password') })
+      form.reset()
+      if (!ok) setNotice('Password rejected or attempt limit reached.')
+      else await checkAccess()
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Directory could not be unlocked.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function logout() {
+    if (!session) return
+    setBusy(true)
+    setNotice('')
+    try {
+      if (Date.now() >= (session.expiresAt - 15) * 1000) await refresh()
+      if (session) await sessionRequest('logout', { accessToken: session.accessToken })
+      setSession(null)
+      sessionBus?.postMessage('logout')
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Sign-out could not be confirmed.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <>
+    <header><strong>◌ Circle</strong><span className="grow" />
+      {access?.role === 'administrator' && access.unlocked && !accounts && <button onClick={() => setAccounts(true)}>Accounts</button>}
+      {current && <button disabled={busy} onClick={() => void logout()}>Sign out</button>}
+    </header>
+    {notice && <p className="session-notice" role="status">{notice}</p>}
+    {current && access?.role && access.unlocked ? (
+      accounts && access.role === 'administrator' ? <Accounts close={() => setAccounts(false)} />
+        : <Directory role={access.role} userId={current.userId} checkAccess={checkAccess} />
+    ) : <main>
+      {!current ? <form id="gate" onSubmit={event => void signIn(event)}>
+        <h1>Sign in to Circle</h1>
+        <label>Email<input name="email" type="email" autoComplete="username" required maxLength={254} /></label>
+        <label>Password<input name="password" type="password" autoComplete="current-password" required maxLength={256} /></label>
+        <button className="primary" disabled={busy || !client}>{busy ? 'Connecting…' : 'Sign in'}</button>
+      </form> : access?.role ? <form id="gate" onSubmit={event => void unlock(event)}>
+        <h1>Unlock the directory</h1>
+        <label>Daily password<input name="password" type="password" required maxLength={81} /></label>
+        <button className="primary" disabled={busy}>Unlock</button>
+      </form> : <section id="gate">
+        <h1>Membership required</h1>
+        <p>Ask a Circle administrator to approve your account.</p>
+        <button disabled={busy} onClick={() => void checkAccess()}>Check access</button>
+      </section>}
+    </main>}
+  </>
+}
+
+createRoot(document.getElementById('root')!).render(<App />)

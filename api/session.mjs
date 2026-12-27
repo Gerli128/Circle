@@ -93,7 +93,7 @@ export default async function session(req, res) {
       return reply(res, 200, {})
     }
 
-    const usernameMode = process.env.VITE_CIRCLE_DAILY_LOGIN === 'true'
+    const usernameMode = process.env.VITE_CIRCLE_DAILY_LOGIN !== 'false'
     let result, dailyExpiresAt
     if (input.action === 'login' && usernameMode) {
       const login = await dailyLogin({
@@ -131,6 +131,11 @@ export default async function session(req, res) {
     }
     if (usernameMode && input.action === 'refresh') {
       dailyExpiresAt = await dailyExpiry(VITE_SUPABASE_URL, VITE_SUPABASE_PUBLISHABLE_KEY, data.session.access_token)
+      if (!dailyExpiresAt) {
+        writeCookie('', 0)
+        await auth.signOut({ scope: 'local' }).catch(() => {})
+        return reply(res, 401, { error: invalidSession })
+      }
     }
     const seconds = usernameMode ? Math.min(43200, dailyExpiresAt - Math.floor(Date.now() / 1000)) : 43200
     if (!(seconds > 0)) {
@@ -141,6 +146,7 @@ export default async function session(req, res) {
     return reply(res, 200, {
       accessToken: data.session.access_token,
       expiresAt: usernameMode ? Math.min(data.session.expires_at, dailyExpiresAt) : data.session.expires_at,
+      ...(usernameMode ? { dailyExpiresAt } : {}),
       userId: data.user.id,
     })
   } catch {

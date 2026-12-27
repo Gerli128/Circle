@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
 import { mkdir, mkdtemp, readFile, utimes, writeFile } from 'node:fs/promises'
 import { before, after, test } from 'node:test'
 import { setTimeout as pause } from 'node:timers/promises'
@@ -9,7 +11,7 @@ import { adminClient, connect, required } from '../../scripts/operations.mjs'
 import { plan, readSources } from '../../scripts/migration-plan.mjs'
 import { importPlan, rollbackImport } from '../../scripts/migrate-sqlite.mjs'
 import { makeBackup, publishBackup, restoreBackup } from '../../scripts/backup.mjs'
-import { dailyExpiry, dailyLogin } from '../../scripts/daily-login.mjs'
+import session from '../../api/session.mjs'
 
 const url = required('VITE_SUPABASE_URL')
 const key = required('VITE_SUPABASE_PUBLISHABLE_KEY')
@@ -310,41 +312,104 @@ test('Shanghai gate is enforced on direct requests, per real session and across 
   }
 })
 
-test('username sign-in uses a genuine gated session, limits attempts and expires at Shanghai midnight', async () => {
-  const { editor } = users
-  const secret = required('CIRCLE_SUPABASE_ADMIN_KEY')
+test('username login authorizes two Supabase identities and enforces the Shanghai session boundary', async () => {
+  const { editor, viewer, administrator } = users
   const fixturePassword = 'Fictional-Username-Test-Only'
-  const login = (username, password) => dailyLogin({
-    username, password, url, key, secret, auth: createClient(url, key, options).auth,
+  const server = createServer(session).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const usernameOrigin = 'http://127.0.0.1:' + server.address().port
+  const previousOrigin = process.env.CIRCLE_ORIGIN
+  const previousMode = process.env.VITE_CIRCLE_DAILY_LOGIN
+  process.env.CIRCLE_ORIGIN = usernameOrigin
+  delete process.env.VITE_CIRCLE_DAILY_LOGIN
+
+  const api = (input, cookie) => fetch(usernameOrigin + '/api/session', {
+    method: 'POST', headers: { Origin: usernameOrigin, 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) },
+    body: JSON.stringify(input),
   })
-  await db.query("insert into circle_private.daily_login_accounts(username,user_id) values ('fictional-editor',$1)", [editor.id])
-  await db.query('update circle_private.daily_login_settings set enabled=true')
+  const login = (username, password) => api({ action:'login', username, password })
+  const getCookie = response => response.headers.get('set-cookie').split(';')[0]
+  const asMember = token => createClient(url, key, { accessToken: async () => token })
+
   try {
+    await db.query("insert into circle_private.daily_login_accounts(username,user_id) values ('fictional-editor',$1)", [editor.id])
+    await db.query('update circle_private.daily_login_settings set enabled=true')
+    assert.equal((await login('fictional-editor', fixturePassword)).status, 503)
+    await db.query("insert into circle_private.daily_login_accounts(username,user_id) values ('fictional-viewer',$1)", [viewer.id])
+
+    const time = await db.query(`select
+      circle_private.daily_login_day('2026-12-31T15:59:59Z')::text as before,
+      circle_private.daily_login_day('2026-12-31T16:00:00Z')::text as after`)
+    assert.deepEqual(time.rows[0], { before: '2026-12-31', after: '2027-01-01' })
     assert.equal((await login('fictional-editor', fixturePassword)).status, 401)
     assert.ok((await editor.client.rpc('circle_check_daily_login', { login_name:'fictional-editor', password:fixturePassword })).error)
     await db.query(`create or replace function circle_private.verify_daily_password(password text, shanghai_day date)
       returns boolean language sql stable set search_path = '' as $$
         select password = 'Fictional-Username-Test-Only' and shanghai_day = (now() at time zone 'Asia/Shanghai')::date
       $$`)
-    assert.equal((await login('unknown-user', fixturePassword)).status, 401)
+    const unknown = await login('unknown-user', fixturePassword)
+    assert.equal(unknown.status, 401)
+    assert.equal(unknown.headers.get('set-cookie'), null)
     assert.equal((await snapshot(editor.client)).error?.code, 'PT403')
-    for (let i = 0; i < 4; i++) assert.equal((await login('fictional-editor','Wrong fictional password')).status, 401)
-    assert.equal((await login('fictional-editor', fixturePassword)).status, 401)
+    assert.equal((await snapshot(administrator.client)).error?.code, 'PT403')
+
+    for (let i = 0; i < 4; i++) {
+      const rejected = await login('fictional-editor','Wrong fictional password')
+      assert.equal(rejected.status, 401)
+      assert.equal(rejected.headers.get('set-cookie'), null)
+    }
+    const limited = await login('fictional-editor', fixturePassword)
+    assert.equal(limited.status, 401)
+    assert.deepEqual(await limited.json(), await unknown.json())
+
+    const signedInViewer = await login('fictional-viewer', fixturePassword)
+    assert.equal(signedInViewer.status, 200)
+    const view = await signedInViewer.json()
+    assert.equal(view.userId, viewer.id)
+    const gatedViewer = asMember(view.accessToken)
+    assert.ifError((await snapshot(gatedViewer)).error)
+    assert.equal((await save(gatedViewer, {})).error?.code, 'PT403')
+
     await db.query("update circle_private.daily_login_attempts set opened_at = now() - interval '16 minutes'")
     const signedIn = await login('Fictional-Editor', fixturePassword)
-    assert.equal(signedIn.result.data.user.id, editor.id)
-    const token = signedIn.result.data.session.access_token
-    const gated = createClient(url, key, { accessToken: async () => token })
-    assert.ifError((await snapshot(gated)).error)
+    assert.equal(signedIn.status, 200)
+    assert.match(signedIn.headers.get('set-cookie'), /HttpOnly; SameSite=Strict/)
+    const editorSession = await signedIn.json()
+    assert.equal(editorSession.userId, editor.id)
+    assert.equal(Object.hasOwn(editorSession, 'refreshToken'), false)
+    const gatedEditor = asMember(editorSession.accessToken)
+    assert.ifError((await snapshot(gatedEditor)).error)
+    assert.deepEqual((await gatedEditor.rpc('circle_access')).data, { role:'editor', unlocked:true })
+    assert.equal((await gatedEditor.rpc('circle_accounts')).error?.code, 'PT403')
     const expected = await db.query(`select extract(epoch from
       (((now() at time zone 'Asia/Shanghai')::date + 1)::timestamp at time zone 'Asia/Shanghai'))::bigint as expires`)
-    assert.equal(await dailyExpiry(url,key,token), Number(expected.rows[0].expires))
-    await db.query("update circle_private.daily_login_sessions set expires_at = now() - interval '1 second'")
-    assert.equal(await dailyExpiry(url,key,token), null)
-    assert.equal((await snapshot(gated)).error?.code, 'PT403')
+    assert.equal(editorSession.dailyExpiresAt, Number(expected.rows[0].expires))
+    const rotated = await api({ action:'refresh' }, getCookie(signedIn))
+    assert.equal(rotated.status, 200)
+    const refreshed = await rotated.json()
+    assert.equal(refreshed.dailyExpiresAt, editorSession.dailyExpiresAt)
+    const recreated = await admin.rpc('circle_grant_daily_session', {
+      target_user: editor.id,
+      target_session: JSON.parse(Buffer.from(editorSession.accessToken.split('.')[1], 'base64url')).session_id,
+      access_day: '2000-01-01',
+    })
+    assert.ifError(recreated.error)
+    assert.equal(recreated.data, false)
+
+    await db.query("update circle_private.daily_login_sessions set expires_at = now() - interval '1 second' where user_id=$1", [editor.id])
+    assert.deepEqual((await gatedEditor.from('people').select('id')).data, [])
+    assert.equal((await snapshot(gatedEditor)).error?.code, 'PT403')
+    const expired = await api({ action:'refresh' }, getCookie(rotated))
+    assert.equal(expired.status, 401)
+    assert.match(expired.headers.get('set-cookie'), /Max-Age=0/)
+    assert.ifError((await snapshot(gatedViewer)).error)
   } finally {
+    await new Promise(resolve => server.close(resolve))
+    process.env.CIRCLE_ORIGIN = previousOrigin
+    if (previousMode === undefined) delete process.env.VITE_CIRCLE_DAILY_LOGIN
+    else process.env.VITE_CIRCLE_DAILY_LOGIN = previousMode
     await db.query('update circle_private.daily_login_settings set enabled=false')
-    await db.query('delete from circle_private.daily_login_accounts where user_id=$1', [editor.id])
+    await db.query('delete from circle_private.daily_login_accounts where user_id in ($1,$2)', [editor.id, viewer.id])
     await db.query(`create or replace function circle_private.verify_daily_password(password text, shanghai_day date)
       returns boolean language sql stable set search_path = '' as $$ select false $$`)
   }

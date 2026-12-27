@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { mountDirectory } from './directory.mjs'
 import './circle.css'
 
-type Session = { accessToken: string; expiresAt: number; userId: string }
+type Session = { accessToken: string; expiresAt: number; userId: string; dailyExpiresAt?: number }
 type Role = 'administrator' | 'editor' | 'viewer'
 type Access = { role: Role | null; unlocked: boolean }
 type Account = { user_id: string; email: string; role: Role | null; status: 'active' | 'disabled' | null }
@@ -12,7 +12,7 @@ type Snapshot = { revision: string; people: unknown[]; notes: unknown[]; relatio
 
 const url = import.meta.env.VITE_SUPABASE_URL
 const publishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY
-const usernameMode = import.meta.env.VITE_CIRCLE_DAILY_LOGIN === 'true'
+const usernameMode = import.meta.env.VITE_CIRCLE_DAILY_LOGIN !== 'false'
 let session: Session | null = null
 const client = url && publishableKey ? createClient(url, publishableKey, {
   accessToken: async () => session?.accessToken ?? null,
@@ -249,6 +249,7 @@ function App() {
   const [accounts, setAccounts] = useState(false)
 
   const setSession = useCallback((value: Session | null) => {
+    if (value?.dailyExpiresAt && Date.now() >= value.dailyExpiresAt * 1000) value = null
     session = value
     setCurrent(value)
     if (!value) {
@@ -290,13 +291,30 @@ function App() {
   }, [refresh, setSession])
 
   useEffect(() => {
-    if (!current) return
+    if (!current || current.expiresAt === current.dailyExpiresAt) return
     const timer = window.setInterval(() => {
       if (Date.now() < (current.expiresAt - 60) * 1000) return
       void refresh().catch(error => setNotice(error.message))
     }, 15000)
     return () => clearInterval(timer)
   }, [current, refresh])
+
+  const dailyExpiresAt = current?.dailyExpiresAt
+  useEffect(() => {
+    if (!dailyExpiresAt) return
+    const deadline = dailyExpiresAt * 1000
+    const expire = () => {
+      if (session?.dailyExpiresAt !== dailyExpiresAt || Date.now() < deadline) return
+      setSession(null)
+      setNotice('Your daily session expired. Sign in with today’s password.')
+    }
+    const timer = window.setTimeout(expire, Math.max(0, deadline - Date.now()))
+    document.addEventListener('visibilitychange', expire)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', expire)
+    }
+  }, [dailyExpiresAt, setSession])
 
   async function signIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -310,6 +328,8 @@ function App() {
       form.reset()
       await checkAccess()
     } catch (error) {
+      const password = form.elements.namedItem('password')
+      if (password instanceof HTMLInputElement) password.value = ''
       setNotice(error instanceof Error ? error.message : 'Sign-in failed.')
     } finally {
       setBusy(false)
@@ -362,9 +382,9 @@ function App() {
       {!current || (usernameMode && !access?.unlocked) ? <form id="gate" onSubmit={event => void signIn(event)}>
         <h1>Sign in to Circle</h1>
         {usernameMode ? <>
-          <p>Enter your approved username and today’s password. Access renews at midnight in Shanghai.</p>
-          <label>Username<input name="username" autoComplete="username" autoCapitalize="none" required maxLength={32} /></label>
-          <label>Daily password<input name="password" type="password" autoComplete="current-password" required maxLength={256} /></label>
+          <p>Use your approved username and today’s calculated password. Sessions end at midnight in Shanghai.</p>
+          <label>Username<input name="username" autoComplete="username" autoCapitalize="none" spellCheck={false} required maxLength={32} /></label>
+          <label>Today’s calculated password<input name="password" type="password" autoComplete="current-password" required maxLength={256} /></label>
         </> : <>
           <label>Email<input name="email" type="email" autoComplete="username" required maxLength={254} /></label>
           <label>Password<input name="password" type="password" autoComplete="current-password" required maxLength={256} /></label>

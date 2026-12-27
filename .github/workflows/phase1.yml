@@ -65,5 +65,9 @@ jobs:
             if curl -fsS "$CIRCLE_ORIGIN" >/dev/null; then break; fi
             sleep 1
           done
-          npm run test:browser
           npm run test:integration
+          npm run test:browser
+      - name: Show database errors from the disposable test stack
+        if: failure()
+        run: |
+          docker logs supabase_db_Circle 2>&1 | awk '/ERROR:|CONTEXT:/ { print }' | tail -25 || true

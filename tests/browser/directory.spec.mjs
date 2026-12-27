@@ -36,6 +36,17 @@ async function login(page, email) {
   await expect(page.getByText('Live', { exact: true })).toBeVisible({ timeout: 15000 })
 }
 
+async function saveFrom(page, button) {
+  const [response] = await Promise.all([
+    page.waitForResponse(result => result.url().endsWith('/rpc/circle_apply')),
+    button.click(),
+  ])
+  if (!response.ok()) {
+    const result = await response.json().catch(() => ({}))
+    throw new Error(`Directory save returned HTTP ${response.status()} (${result.code ?? 'unknown'}). ${result.message ?? ''}`)
+  }
+}
+
 test('two browsers share edits and prevent a stale table draft from overwriting a profile', async ({ browser }) => {
   for (const raw of [process.env.CIRCLE_ORIGIN, process.env.VITE_SUPABASE_URL]) {
     expect(['127.0.0.1', 'localhost', '[::1]']).toContain(new URL(raw).hostname)
@@ -56,7 +67,7 @@ test('two browsers share edits and prevent a stale table draft from overwriting 
     const search = left.getByRole('textbox', { name: 'Search or command' })
     await search.fill(`/add #name: ${name} #student id: 00${marker} #room: A-253`)
     await search.press('Enter')
-    await left.getByRole('button', { name: 'Confirm creation' }).click()
+    await saveFrom(left, left.getByRole('button', { name: 'Confirm creation' }))
     await expect(left.getByRole('dialog').getByRole('heading', { name, exact: true })).toBeVisible()
     await left.getByRole('dialog').getByRole('button', { name: 'Add note' }).click()
     await left.getByRole('textbox', { name: 'Note', exact: true }).fill('Fictional note for the browser test')
@@ -85,7 +96,7 @@ test('two browsers share edits and prevent a stale table draft from overwriting 
     await left.getByLabel('Photo', { exact: true }).setInputFiles({
       name: 'fictional.png', mimeType: 'image/png', buffer: Buffer.from(sourceImage, 'base64'),
     })
-    await left.getByRole('button', { name: 'Save profile' }).click()
+    await saveFrom(left, left.getByRole('button', { name: 'Save profile' }))
     const privatePhoto = left.getByRole('dialog').locator('img[src^="blob:"]')
     await expect(privatePhoto).toBeVisible()
     await expect.poll(() => privatePhoto.evaluate(image => image.naturalWidth)).toBe(200)
@@ -100,7 +111,7 @@ test('two browsers share edits and prevent a stale table draft from overwriting 
     await left.getByRole('dialog').getByRole('button', { name: 'Close' }).click()
     await search.fill(`/add #name: ${otherName}`)
     await search.press('Enter')
-    await left.getByRole('button', { name: 'Confirm creation' }).click()
+    await saveFrom(left, left.getByRole('button', { name: 'Confirm creation' }))
     await expect(left.getByRole('dialog').getByRole('heading', { name: otherName, exact: true })).toBeVisible()
     await left.getByRole('button', { name: '＋ Connection' }).click()
     await left.getByRole('button', { name: 'Save connection' }).click()

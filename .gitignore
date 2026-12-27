@@ -30,3 +30,16 @@ photos/
 *.gif
 *.heic
 .DS_Store
+
+# Phase 1 source and local build caches
+!.env.example
+!tsconfig.json
+!vercel.json
+!supabase/migrations/*.sql
+dist/
+supabase/.branches/
+supabase/.temp/
+playwright-report/
+test-results/
+*.age
+*.dump

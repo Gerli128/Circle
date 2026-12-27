@@ -62,9 +62,9 @@ export function layout(ids, edges, previous = new Map()) {
         (p) => (p.x - x) ** 2 + (p.y - y) ** 2 < (radius + p.radius) ** 2,
       )
     ) {
-      const angle = trial * 2.399963
+      const angle = trial * 2.399963 + 0.25
       const r = 34 * Math.sqrt(trial++)
-      x = r * Math.cos(angle)
+      x = 1.45 * r * Math.cos(angle)
       y = r * Math.sin(angle)
       z = 0.23 * r * Math.sin(angle * 1.4)
     }

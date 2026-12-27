@@ -1026,3 +1026,6 @@ dialog .fields {
     gap: 6px 10px;
   }
 }
+.network-shell.pending canvas {
+  visibility: hidden;
+}

@@ -3,15 +3,12 @@ import {
   PerspectiveCamera,
   Scene,
   Vector3,
-  Object3D,
+  Mesh,
   Color,
-  InstancedMesh,
-  SphereGeometry,
-  CylinderGeometry,
-  MeshBasicMaterial,
-  MeshStandardMaterial,
-  AmbientLight,
-  DirectionalLight,
+  BufferGeometry,
+  BufferAttribute,
+  ShaderMaterial,
+  DoubleSide,
   Box3,
 } from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
@@ -34,20 +31,100 @@ export function createScene(canvas, overlay, select, failed) {
   controls.minDistance = 12
   controls.maxDistance = 50000
   const scene = new Scene()
-  const light = new DirectionalLight(0xffffff, 2.3)
-  light.position.set(-4, 7, 5)
-  scene.add(light, new AmbientLight(0xffffff, 1.55))
-  const sphere = new SphereGeometry(1, 14, 10),
-    rod = new CylinderGeometry(1, 1, 1, 7)
-  const surface = new MeshStandardMaterial({ roughness: 0.45 })
-  const ink = new MeshBasicMaterial({
-    transparent: true,
-    opacity: 0.82,
-    depthWrite: false,
-  })
-  const axis = new Vector3(0, 1, 0),
-    temp = new Object3D(),
-    color = new Color()
+  // Two triangles per marker. Expand in camera space so small markers
+  // remain legible at overview scale without tessellating thousands of spheres.
+
+  const viewportHeight = { value: 1 }
+  function material(vertex, fragment) {
+    return new ShaderMaterial({
+      side: DoubleSide,
+      uniforms: { viewportHeight },
+      vertexShader: `
+        varying vec3 tint;
+        varying vec2 local;
+        attribute vec3 shade;
+        attribute vec3 delta;
+        attribute vec2 corner;
+        attribute float radius;
+        uniform float viewportHeight;
+        void main(){
+          tint=shade;
+          local=corner;
+          vec3 center=(modelViewMatrix*vec4(position,1.0)).xyz;
+          float pixel=-2.0*center.z/(projectionMatrix[1][1]*viewportHeight);
+
+          ${vertex}
+          gl_Position=projectionMatrix*vec4(center,1.0);
+        }`,
+      fragmentShader: `
+        varying vec3 tint;
+        varying vec2 local;
+        void main(){
+          ${fragment}
+          #include <colorspace_fragment>
+        }`,
+    })
+  }
+  const surface = material(
+    'center.xy+=local*max(radius,2.4*pixel); center*=1.0-min(radius*0.8/max(-center.z,0.001),0.1);',
+    `float d=dot(local,local);
+    if(d>1.0)discard;
+    vec3 normal=vec3(local,sqrt(1.0-d));
+    float diffuse=max(0.0,dot(normal,normalize(vec3(-0.4,0.7,0.8))));
+    gl_FragColor=vec4(tint*(0.42+0.85*diffuse)+0.3*pow(diffuse,18.0),1.0);`,
+  )
+  const ink = material(
+    `vec3 along=mat3(modelViewMatrix)*delta;
+    vec3 side=cross(along,center);
+    center+=along*local.y*0.5+side/max(length(side),0.00001)*local.x*max(radius,pixel*radius*0.32);
+    center*=1.00001;`,
+    'gl_FragColor=vec4(tint*0.78,1.0);',
+  )
+  // Batch the vertices into two draws. Sharing a single index buffer per
+  // batch avoids a per-instance dispatch cost on software WebGL drivers.
+  function batch(count, material) {
+    const geometry = new BufferGeometry()
+    function attribute(name, size) {
+      const data = new BufferAttribute(new Float32Array(count * 4 * size), size)
+      geometry.setAttribute(name, data)
+      return data
+    }
+    const position = attribute('position', 3),
+      shade = attribute('shade', 3),
+      radius = attribute('radius', 1),
+      corner = attribute('corner', 2)
+    const delta = material === ink ? attribute('delta', 3) : null
+    const index = new Uint32Array(count * 6)
+    geometry.setIndex(new BufferAttribute(index, 1))
+    const mesh = new Mesh(geometry, material)
+    mesh.frustumCulled = false
+    if (count) scene.add(mesh)
+    const color = new Color()
+    let offset = 0
+    function add(center, size, tint, span) {
+      color.set(tint)
+      const base = offset * 4
+      index.set(
+        [base, base + 1, base + 2, base + 2, base + 1, base + 3],
+        offset++ * 6,
+      )
+      for (let j = 0; j < 4; j++) {
+        const i = base + j
+        position.setXYZ(i, center.x, center.y, center.z)
+        shade.setXYZ(i, color.r, color.g, color.b)
+        radius.setX(i, size)
+        corner.setXY(i, j % 2 ? 1 : -1, j < 2 ? -1 : 1)
+        if (delta) delta.setXYZ(i, span.x, span.y, span.z)
+      }
+    }
+    return {
+      add,
+      dispose() {
+        scene.remove(mesh)
+        geometry.dispose()
+      },
+    }
+  }
   const direction = new Vector3(),
     projected = new Vector3()
   let dots,
@@ -57,6 +134,7 @@ export function createScene(canvas, overlay, select, failed) {
     hover,
     frame = 0,
     transition,
+    exploring = false,
     width,
     height
   const events = new AbortController()
@@ -68,11 +146,13 @@ export function createScene(canvas, overlay, select, failed) {
   }
   function cancel() {
     transition = null
+    exploring = true
   }
   controls.addEventListener('start', cancel)
   controls.addEventListener('change', request)
   function fit(reset = false, animate = true) {
     if (!nodes.length || !width) return
+    exploring = false
     const box = new Box3()
     for (const n of nodes) box.expandByPoint(n.point)
     const center = box.getCenter(new Vector3())
@@ -131,6 +211,7 @@ export function createScene(canvas, overlay, select, failed) {
       n.radius =
         (n.size * height * camera.projectionMatrix.elements[5]) /
         (-2 * projected.z)
+      n.radius = Math.max(n.radius, 2.4)
       projected.applyMatrix4(camera.projectionMatrix)
       n.x = ((1 + projected.x) * width) / 2
       n.y = ((1 - projected.y) * height) / 2
@@ -152,16 +233,19 @@ export function createScene(canvas, overlay, select, failed) {
         ctx.stroke()
       }
       if (
-        !active &&
+        n !== hover &&
+        !n.selected &&
         (!labels || occupied.length >= Math.min(65, (width * height) / 8000))
       )
         return
+      n.width ??= ctx.measureText(n.name).width
       const w = n.width + 14
       const x = Math.max(2, Math.min(width - w - 2, n.x - w / 2))
       let y = n.y + n.radius + 8
       if (y + 22 > height) y = n.y - n.radius - 30
       if (
-        !active &&
+        n !== hover &&
+        !n.selected &&
         occupied.some(
           (b) => Math.abs(b.y - y) < 25 && b.x < x + w + 4 && x < b.x + b.w + 4,
         )
@@ -189,6 +273,7 @@ export function createScene(canvas, overlay, select, failed) {
     overlay.height = height * ratio
     ctx.scale(ratio, ratio)
     ctx.font = '500 12px system-ui'
+    viewportHeight.value = height
     camera.aspect = width / height
     camera.updateProjectionMatrix()
     fit(false, false)
@@ -244,11 +329,8 @@ export function createScene(canvas, overlay, select, failed) {
     if (hit) select(hit.id)
   })
   function remove() {
-    for (const mesh of [dots, lines])
-      if (mesh) {
-        scene.remove(mesh)
-        mesh.dispose()
-      }
+    dots?.dispose()
+    lines?.dispose()
   }
   function update(view, positions, state, refit) {
     remove()
@@ -264,7 +346,7 @@ export function createScene(canvas, overlay, select, failed) {
           name,
           highlight,
           selected,
-          width: ctx.measureText(name).width,
+          width: undefined,
           size: selected ? 10 : highlight ? 8 : 6,
           point: new Vector3(...positions.get(p.id)),
         }
@@ -275,45 +357,34 @@ export function createScene(canvas, overlay, select, failed) {
           Number(b.highlight) - Number(a.highlight),
       )
     const index = new Map(nodes.map((n) => [n.id, n.point]))
-    dots = new InstancedMesh(sphere, surface, nodes.length)
-    nodes.forEach((n, i) => {
-      temp.position.copy(n.point)
-      temp.scale.setScalar(n.size)
-      temp.updateMatrix()
-      dots.setMatrixAt(i, temp.matrix)
-      dots.setColorAt(i, color.set(n.highlight ? '#c5ff75' : '#c2e4dc'))
-    })
+    dots = batch(nodes.length, surface)
+    for (const n of nodes)
+      dots.add(n.point, n.size, n.highlight ? '#c5ff75' : '#c2e4dc')
     const pairs = new Map()
     for (const link of view.links) {
       const key = link.a + '/' + link.b
       if (!pairs.has(key)) pairs.set(key, [])
       pairs.get(key).push(link)
     }
-    lines = new InstancedMesh(rod, ink, view.links.length)
-    let i = 0
+    lines = batch(view.links.length, ink)
+    const center = new Vector3(),
+      across = new Vector3()
     for (const pair of pairs.values()) {
       const a = index.get(pair[0].a),
         b = index.get(pair[0].b)
       direction.subVectors(b, a)
-      const length = direction.length()
-      temp.quaternion.setFromUnitVectors(axis, direction.normalize())
-      const across = new Vector3(1, 0, 0).applyQuaternion(temp.quaternion)
+      across.set(0, 1, 0).cross(direction)
+      if (!across.lengthSq()) across.set(1, 0, 0)
+      across.normalize()
       pair.forEach((edge, j) => {
-        temp.position
-          .lerpVectors(a, b, 0.5)
-          .addScaledVector(
-            across,
-            (j - (pair.length - 1) / 2) * Math.min(5, 10 / (pair.length - 1)),
-          )
-        const r = thickness(edge.level)
-        temp.scale.set(r, length, r)
-        temp.updateMatrix()
-        lines.setMatrixAt(i, temp.matrix)
-        lines.setColorAt(i++, color.set(palette[edge.type]))
+        const offset =
+          (j - (pair.length - 1) / 2) * Math.min(5, 10 / (pair.length - 1))
+        center.lerpVectors(a, b, 0.5).addScaledVector(across, offset)
+        lines.add(center, thickness(edge.level), palette[edge.type], direction)
       })
     }
-    scene.add(dots, lines)
-    if (refit) fit(refit === 'reset', refit !== 'initial')
+    if (refit && !(refit === 'update' && exploring))
+      fit(refit === 'reset', refit !== 'initial')
     request()
   }
   return {
@@ -325,8 +396,7 @@ export function createScene(canvas, overlay, select, failed) {
       controls.dispose()
       cancelAnimationFrame(frame)
       remove()
-      for (const resource of [sphere, rod, surface, ink, renderer])
-        resource.dispose()
+      for (const resource of [surface, ink, renderer]) resource.dispose()
       renderer.forceContextLoss()
     },
   }

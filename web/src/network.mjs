@@ -90,9 +90,10 @@ export function mountNetwork(root, selected, canEdit, profile, connect) {
     $('[role=status]').textContent = !people.length
       ? 'No people yet'
       : view.people.length +
-        ' people · ' +
+        (view.people.length === 1 ? ' person · ' : ' people · ') +
         (view.links.length
-          ? view.links.length + ' connections'
+          ? view.links.length +
+            (view.links.length === 1 ? ' connection' : ' connections')
           : links.length
             ? 'No matching connections'
             : 'No connections recorded yet')
@@ -127,8 +128,10 @@ export function mountNetwork(root, selected, canEdit, profile, connect) {
     }
     if (failed) return
     shell.hidden = !people.length
+    shell.inert = !positions
     if (scene && positions) {
       scene.update(view, positions, state, refit)
+      shell.classList.remove('pending')
       loading.hidden = true
     }
   }
@@ -223,6 +226,10 @@ export function mountNetwork(root, selected, canEdit, profile, connect) {
       const previous = positions
       positions = null
       loading.hidden = false
+      shell.classList.toggle(
+        'pending',
+        !!previous && previous.size > ids.length,
+      )
       render()
       try {
         const job = new Worker(
@@ -235,7 +242,7 @@ export function mountNetwork(root, selected, canEdit, profile, connect) {
           if (disposed || failed || worker !== job) return
           job.terminate()
           positions = data.positions
-          render(initial ? 'initial' : !!state.selected)
+          render(initial ? 'initial' : 'update')
         }
         job.postMessage({ ids, edges, previous })
       } catch {

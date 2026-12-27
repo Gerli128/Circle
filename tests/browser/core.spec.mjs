@@ -1,0 +1,296 @@
+import { expect, test } from '@playwright/test'
+import { resolve } from 'node:path'
+
+// Exercise the real DOM component offline. The existing stack suite verifies the RPC and RLS.
+async function open(page, role = 'editor') {
+  await page.route('http://localhost/**', (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/')
+      return route.fulfill({
+        contentType: 'text/html',
+        body: `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><link rel=stylesheet href="/circle.css">
+  <div id=root><header><strong>◌ Circle</strong><span class=grow></span><button>Sign out</button></header><div class=sync-line>Live</div><main id=app></main><dialog></dialog></div>`,
+      })
+    return route.fulfill({
+      path: resolve('web/src', path.slice(1)),
+      contentType: path.endsWith('css') ? 'text/css' : 'text/javascript',
+    })
+  })
+  await page.goto('http://localhost/')
+  await page.evaluate(async (role) => {
+    const { mountDirectory } = await import('/directory.mjs')
+    window.calls = []
+    const snapshot = {
+      revision: '1',
+      relationships: [],
+      people: [
+        {
+          id: 'a',
+          english_name: 'Alex',
+          student_id: '001',
+          room: 'A-253',
+          country: 'Japan',
+          school_year: '2026',
+          academic_track: 'EE',
+          class_name: 'K1',
+          birthday_month: 11,
+          birthday_day: 5,
+        },
+        {
+          id: 'b',
+          english_name: 'Alex',
+          student_id: '002',
+          room: '123',
+          country: 'Japan',
+          school_year: '2025',
+        },
+        {
+          id: 'c',
+          english_name: 'Rin Park',
+          student_id: '003',
+          room: 'A-253',
+          gender: 'Female',
+          major: 'Mechanical Engineering',
+        },
+      ],
+      notes: [
+        {
+          id: 'first',
+          author_id: 'other',
+          person_id: 'a',
+          note_text: 'Chess',
+          created_at: '2026-01-01',
+          updated_at: '2026-01-01',
+        },
+      ],
+    }
+    window.directory = mountDirectory({
+      app: document.querySelector('main'),
+      modal: document.querySelector('dialog'),
+      role,
+      userId: 'me',
+      report: (message) =>
+        (document.querySelector('.sync-line').textContent = message),
+      apply: async (rev, changes) => {
+        calls.push({ rev, changes })
+        throw Error('Stale draft')
+      },
+      uploadPhoto: async (blob) => {
+        window.photoSize = (await createImageBitmap(blob)).width
+        return 'private.jpg'
+      },
+    })
+    directory.receive(snapshot)
+  }, role)
+  return page.locator('#q')
+}
+
+async function capture(page, name) {
+  if (process.env.CIRCLE_SCREENSHOTS)
+    await page.screenshot({
+      path: resolve(process.env.CIRCLE_SCREENSHOTS, name + '.png'),
+    })
+}
+
+for (const width of [390, 1280])
+  test('field search and comparison at ' + width, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 })
+    const q = await open(page)
+    await expect(page.locator('#results')).toBeEmpty()
+    for (const query of ['???', 'zxqwxz']) {
+      await q.fill(query)
+      await expect(page.locator('#results')).toContainText('No recognized')
+    }
+    for (const query of [
+      'Japan 2026',
+      'room 253 Japan',
+      'novemeber EE',
+      'class K1',
+      'birthday 11-05',
+      'student id 001',
+      'female mech eng',
+      'track: EE',
+    ]) {
+      await q.fill(query)
+      await expect(page.locator('.result-row')).toHaveCount(1)
+    }
+    await q.fill('Japan')
+    await expect(page.locator('.result-row')).toHaveCount(2)
+    await capture(page, 'cards-' + width)
+    await q.fill('compare Alex, 003')
+    await expect(page.locator('#results')).toContainText('unique')
+    await q.fill('compare Rin, 001')
+    await expect(page.locator('.compare-card')).toHaveCount(0)
+    await q.fill('compare Rin Park, 001, 002')
+    await expect(page.locator('.compare-card')).toHaveCount(3)
+    await expect(page.locator('.differs').first()).toBeVisible()
+    const box = await q.boundingBox()
+    expect(box.y).toBeGreaterThan(680)
+    expect(box.y + box.height).toBeLessThanOrEqual(800)
+    await capture(page, 'compare-' + width)
+    await page.getByText('Open profile').last().click()
+    await expect(page.locator('dialog')).toContainText('002')
+  })
+test('unsafe commands cannot preview, ID disambiguates and note append stays separate', async ({
+  page,
+}) => {
+  const q = await open(page)
+  for (const value of [
+    '/unknown #room: 2',
+    '/update Alex #room: 2',
+    '/update 001 #notes:',
+    '/update 001 #phone: 1',
+    '/update 001 #delete note: first',
+    '/update 001 #x: y',
+    '/update 001 #room: 2 #room: 3',
+    '/add #name: A #birthday: 02-31',
+    '/update 001 #room: 3 #',
+  ]) {
+    await q.fill(value)
+    await q.press('Enter')
+    await expect(page.locator('#commandStatus')).not.toBeEmpty()
+    await expect(page.locator('dialog')).not.toBeVisible()
+  }
+  await q.fill('/update Alex #id: 001 #notes: Plays chess')
+  await q.press('Enter')
+  await expect(page.locator('dialog')).toContainText('Append note')
+  expect(await page.evaluate(() => calls)).toEqual([])
+  await page.locator('#confirmCommand').click()
+  await expect(page.locator('dialog')).toContainText('Stale draft')
+  const [call] = await page.evaluate(() => calls)
+  expect(call.changes.people).toEqual([])
+  expect(call.changes.notes[0]).toMatchObject({
+    person_id: 'a',
+    note_text: 'Plays chess',
+  })
+})
+test('table filters, batch validation, cancellation and rejected save', async ({
+  page,
+}) => {
+  await open(page)
+  await page.getByText('Table', { exact: true }).click()
+  await page.locator('summary').click()
+  await page.getByLabel('Track').selectOption('EE')
+  await expect(page.locator('#filterCount')).toHaveText('1')
+  await page.getByText('Clear filters').click()
+  await page.getByText('Edit table').click()
+  await page.getByText('＋ Row').click()
+  const cell = page.getByLabel('Student ID row 4')
+  await cell.evaluate((el) => {
+    const clipboardData = new DataTransfer()
+    clipboardData.setData('text/plain', '001\tJapan\r\n002\tBrazil\r\n')
+    el.dispatchEvent(
+      new ClipboardEvent('paste', {
+        clipboardData,
+        bubbles: true,
+        cancelable: true,
+      }),
+    )
+  })
+  await page.getByText('Save changes').click()
+  await expect(page.locator('#rowErrors')).toContainText('Row 4')
+  await expect(page.locator('#rowErrors')).toContainText('Row 5')
+  expect(await page.evaluate(() => calls.length)).toBe(0)
+  await capture(page, 'table')
+  await cell.fill('004')
+  await page.getByLabel('Student ID row 5').fill('005')
+  await page.getByText('Save changes').click()
+  await expect(page.locator('.sync-line')).toHaveText('Stale draft')
+  await expect(cell).toHaveValue('004')
+  await page.getByText('Cancel').click()
+  await expect(page.locator('tr')).toHaveCount(4)
+})
+for (const role of ['administrator', 'editor', 'viewer'])
+  test(role + ' profile controls', async ({ page }) => {
+    const q = await open(page, role)
+    await q.fill('001')
+    await page.getByText('Open full profile').click()
+    const dialog = page.locator('dialog')
+    await expect(dialog).toContainText('Member other')
+    if (role === 'editor') await capture(page, 'profile')
+    await expect(dialog.getByText('Edit note')).toHaveCount(
+      role === 'administrator' ? 1 : 0,
+    )
+    await expect(dialog.getByText('Phone')).toHaveCount(
+      role === 'administrator' ? 1 : 0,
+    )
+    if (role === 'viewer') {
+      await expect(dialog.getByText('Edit profile')).toHaveCount(0)
+      return
+    }
+    await dialog.getByText('Edit profile').click()
+    const png = await page.evaluate(
+      () => document.createElement('canvas').toDataURL().split(',')[1],
+    )
+    await page.locator('#pic').setInputFiles({
+      name: 'sample.png',
+      mimeType: 'image/png',
+      buffer: Buffer.from(png, 'base64'),
+    })
+    await expect(dialog.locator('canvas')).toBeVisible()
+    await dialog.getByText('Save profile').click()
+    await expect(dialog).toContainText('Stale draft')
+    expect(await page.evaluate(() => photoSize)).toBe(200)
+  })
+test('picker uses record IDs even for duplicate names and rejects repeats', async ({
+  page,
+}) => {
+  const q = await open(page)
+  await q.fill('/compare')
+  await q.press('Enter')
+  await page.getByLabel('Person 1').selectOption('a')
+  await page.getByLabel('Person 2').selectOption('a')
+  await expect(page.locator('#results')).toContainText(
+    'Choose different people',
+  )
+  await page.getByLabel('Person 2').selectOption('b')
+  await expect(page.locator('.compare-card')).toHaveCount(2)
+  await capture(page, 'picker')
+  await q.fill('roommates of Rin Park')
+  await expect(page.locator('.result-row')).toHaveCount(1)
+})
+test('administrator can target a single note for replacement or deletion', async ({
+  page,
+}) => {
+  const q = await open(page, 'administrator')
+  for (const [command, operation] of [
+    ['replace note: first Updated', 'upsert'],
+    ['delete note: first', 'delete'],
+  ]) {
+    await q.fill('/update 001 #' + command)
+    await q.press('Enter')
+    await page.locator('#confirmCommand').click()
+    await expect(page.locator('dialog')).toContainText('Stale draft')
+    expect(await page.evaluate(() => calls.at(-1).changes.notes)).toEqual([
+      operation === 'delete'
+        ? { operation, id: 'first' }
+        : { operation, id: 'first', note_text: 'Updated', person_id: 'a' },
+    ])
+    await page.getByLabel('Close').click()
+  }
+})
+test('filtered edits preserve hidden people and check their student IDs', async ({
+  page,
+}) => {
+  await open(page)
+  await page.getByText('Table', { exact: true }).click()
+  await page.locator('summary').click()
+  await page.getByLabel('Track').selectOption('EE')
+  await page.locator('summary').click()
+  await page.getByText('Edit table').click()
+  await expect(page.locator('tbody tr')).toHaveCount(1)
+  const sid = page.getByLabel('Student ID row 1')
+  await sid.fill('002')
+  await page.getByText('Save changes').click()
+  await expect(page.locator('#rowErrors')).toContainText('another profile')
+  await sid.fill('004')
+  await page.getByText('Save changes').click()
+  const calls = await page.evaluate(() => window.calls)
+  expect(calls).toHaveLength(1)
+  expect(calls[0].changes.people).toHaveLength(1)
+  expect(calls[0].changes.people[0]).toMatchObject({
+    id: 'a',
+    student_id: '004',
+    operation: 'upsert',
+  })
+})

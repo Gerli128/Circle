@@ -932,3 +932,100 @@ dialog .fields {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
+
+.network-tools input {
+  flex: 1;
+  min-width: 150px;
+}
+.network-tools :is(button, input),
+.graph-info button,
+.graph-panel select,
+.people-list button {
+  font-size: 14px;
+  padding: 8px 12px;
+  border-radius: 10px;
+}
+.graph-info,
+.graph-panel:not([hidden]),
+.people-list:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.graph-panel label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+.graph-panel input {
+  width: auto;
+}
+.people-list {
+  max-height: 140px;
+  overflow: auto;
+}
+.graph-info strong {
+  overflow-wrap: anywhere;
+}
+.graph-info span {
+  color: #a9b4b4;
+  font-size: 13px;
+  flex: 1 0 auto;
+}
+.network-shell:not([hidden]) {
+  height: clamp(260px, calc(100dvh - 355px), 880px);
+  min-height: 0;
+}
+.network-shell canvas + canvas {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.network-shell .loading {
+  position: absolute;
+  inset: 45% 0 auto;
+  text-align: center;
+  pointer-events: none;
+}
+.legend i {
+  display: inline-block;
+  width: 14px;
+  height: 3px;
+  vertical-align: middle;
+  margin-right: 5px;
+  border-radius: 4px;
+}
+.network-note {
+  color: #a1acaf;
+}
+.network-tools button:focus-visible,
+.graph-info button:focus-visible,
+.people-list button:focus-visible {
+  outline: 2px solid var(--accent);
+}
+@media (max-width: 620px) {
+  .network-tools input {
+    flex-basis: 100%;
+    font-size: 16px;
+  }
+  .network-tools {
+    gap: 5px;
+  }
+  .network-tools button,
+  .graph-info button {
+    padding: 8px;
+    font-size: 13px;
+  }
+  .network-shell:not([hidden]) {
+    height: max(310px, 53dvh);
+  }
+  .legend {
+    gap: 6px 10px;
+  }
+}
+.network-shell.pending canvas {
+  visibility: hidden;
+}

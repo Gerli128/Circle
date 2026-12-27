@@ -217,6 +217,22 @@ test('two simultaneous sessions synchronize adds, table/profile updates, notes, 
     assert.equal((await snapshot(editor.client)).data.notes[0].note_text, 'Fictional note')
     assert.equal((await save(editor.client, { people: [{ id: personB, operation:'delete' }] })).error?.code, 'PT403')
 
+    const changeLink = { id: link, operation:'upsert', person_a_id:personA, person_b_id:personB,
+      relationship_type:'Conflict', closeness:'2' }
+    const batch = { relationships:[changeLink] }
+    assert.equal((await save(viewer.client, batch)).error?.code, 'PT403')
+    assert.equal((await save(editor.client, {relationships:[{id:link, operation:'delete'}]})).error?.code, 'PT403')
+    const oldRevision = revision
+    const edited = await seen(() => successfulSave(editor.client, batch))
+    assert.equal(edited.relationships[0].relationship_type, 'Conflict')
+    assert.equal(edited.relationships[0].author_id, administrator.id)
+    assert.equal((await save(administrator.client, {relationships:[{...changeLink, closeness:'5'}]}, oldRevision)).error?.code, 'PT409')
+    for (const invalid of [
+      {id:randomUUID(),person_a_id:personB,person_b_id:personA},
+      {person_b_id:personA}, {person_b_id:randomUUID()}, {closeness:'6'},
+    ]) assert.ok((await save(editor.client, {relationships:[{...changeLink,...invalid}]})).error)
+    assert.equal((await snapshot(viewer.client)).data.relationships[0].closeness, 2)
+
     const stale = revision
     const changes = { people: [{ ...profile, room:'A-254' }] }
     const sameMoment = await Promise.all([

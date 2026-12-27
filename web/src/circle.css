@@ -926,3 +926,9 @@ dialog .fields {
 .compare-picker label {
   min-width: 0;
 }
+.table-pages {
+  justify-content: center;
+  margin-block: 8px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}

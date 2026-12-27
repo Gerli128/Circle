@@ -325,3 +325,62 @@ test('mixed queries respect punctuation and case in exact student IDs', async ({
   await q.fill('compare ID-00A, ID-00a')
   await expect(page.locator('.compare-card')).toHaveCount(2)
 })
+
+test('one draft spans pages, keyboard boundaries and hidden duplicate IDs', async ({
+  page,
+}) => {
+  await open(page)
+  await page.evaluate(() =>
+    directory.receive({
+      revision: '2',
+      relationships: [],
+      notes: [],
+      people: Array.from({ length: 102 }, (_, i) => ({
+        id: String(i),
+        english_name: 'Person ' + (i + 1),
+        student_id: String(i + 1).padStart(4, '0'),
+      })),
+    }),
+  )
+  await page.getByText('Table', { exact: true }).click()
+  await page.getByText('Edit table').click()
+  await expect(page.locator('tbody tr')).toHaveCount(50)
+  const last = page.getByLabel('Student ID row 50', { exact: true })
+  await last.evaluate((el) => {
+    const clipboardData = new DataTransfer()
+    clipboardData.setData('text/plain', '0900\tJapan\n0102\tChile')
+    el.dispatchEvent(
+      new ClipboardEvent('paste', {
+        clipboardData,
+        bubbles: true,
+        cancelable: true,
+      }),
+    )
+  })
+  await last.press('Enter')
+  const next = page.getByLabel('Student ID row 51', { exact: true })
+  await expect(next).toBeFocused()
+  await expect(next).toHaveValue('0102')
+  await page.getByText('Save changes').click()
+  await expect(page.locator('#rowErrors')).toContainText('Row 102')
+  expect(await page.evaluate(() => calls.length)).toBe(0)
+  await next.fill('0901')
+  await next.press('Shift+Enter')
+  await expect(last).toHaveValue('0900')
+  await page.getByText('＋ Row').click()
+  await page.getByLabel('Student ID row 103').fill('0902')
+  await page.getByText('Save changes').click()
+  expect(
+    await page.evaluate(() =>
+      calls[0].changes.people.map((p) => [p.student_id, p.country]),
+    ),
+  ).toEqual([
+    ['0900', 'Japan'],
+    ['0901', 'Chile'],
+    ['0902', null],
+  ])
+  await page.getByText('Previous', { exact: true }).click()
+  await expect(next).toHaveValue('0901')
+  await page.getByText('Cancel', { exact: true }).click()
+  await expect(page.locator('.editgrid')).toHaveCount(0)
+})

@@ -351,7 +351,22 @@ export function mountDirectory({
     }
   }
   const tableKeys = [...Object.keys(fields), 'newNote']
+  // Only page the DOM. Validation, paste and the save transaction use the whole draft.
+  const pageSize = 50
+  let offset = 0
+  let rowErrors = ''
+  const pageStart = (row) => Math.floor(row / pageSize) * pageSize
+  function pager(count) {
+    offset = Math.min(offset, pageStart(Math.max(0, count - 1)))
+    if (count <= pageSize) return ''
+    return `<div class="row table-pages">
+      <button data-action="previousPage" ${offset === 0 ? 'disabled' : ''}>Previous</button>
+      <span>${offset + 1}–${Math.min(count, offset + pageSize)} of ${count}</span>
+      <button data-action="nextPage" ${offset + pageSize >= count ? 'disabled' : ''}>Next</button>
+    </div>`
+  }
   function enterTableEdit() {
+    rowErrors = ''
     draft = match().map((p) => ({ ...p }))
     home()
   }
@@ -361,6 +376,7 @@ export function mountDirectory({
     home()
   }
   function appendRow() {
+    offset = pageStart(draft.length)
     draft.push({ id: newId(), name: '' })
     draw()
     document.querySelector('.editgrid tbody tr:last-child input')?.focus()
@@ -373,9 +389,9 @@ export function mountDirectory({
     // Keep filtered-out people in the diff baseline and check their IDs too.
     const editing = new Set(trimmed.map((p) => p.id))
     const untouched = people.filter((p) => !editing.has(p.id))
-    const err = validateRows(trimmed, untouched)
-    $('rowErrors').textContent = err
-    if (err) return
+    rowErrors = validateRows(trimmed, untouched)
+    $('rowErrors').textContent = rowErrors
+    if (rowErrors) return
     const existing = new Set(people.map((p) => p.id))
     const ps = trimmed.filter(
       (p) => existing.has(p.id) || tableKeys.some((k) => p[k]),
@@ -384,7 +400,11 @@ export function mountDirectory({
   }
   function tableEditor() {
     return (
-      '<div id=rowErrors aria-live=polite></div><div class=row><span class=grow>' +
+      '<div id=rowErrors aria-live=polite>' +
+      esc(rowErrors) +
+      '</div>' +
+      pager(draft.length) +
+      '<div class=row><span class=grow>' +
       draft.length +
       ' rows · edits are staged until saved</span><button data-action="appendRow">＋ Row</button><button data-action="leaveTableEdit">Cancel</button><button class=primary data-action="saveTable">Save changes</button></div><div class="scroll editgrid"><table><thead><tr><th>#</th>' +
       tableKeys
@@ -392,18 +412,23 @@ export function mountDirectory({
         .join('') +
       '</tr></thead><tbody>' +
       draft
+        .slice(offset, offset + pageSize)
         .map(
-          (p, i) =>
+          (p, index) =>
             '<tr><td>' +
-            (i + 1) +
+            (offset + index + 1) +
             '</td>' +
             tableKeys
               .map(
                 (k, j) =>
                   '<td><input aria-label="' +
-                  esc((fields[k] || 'Append note') + ' row ' + (i + 1)) +
+                  esc(
+                    (fields[k] || 'Append note') +
+                      ' row ' +
+                      (offset + index + 1),
+                  ) +
                   '" data-r="' +
-                  i +
+                  (offset + index) +
                   '" data-c="' +
                   j +
                   '" value="' +
@@ -465,6 +490,10 @@ export function mountDirectory({
           c = tableKeys.length - 1
           r--
         }
+      }
+      if (r >= 0 && r < draft.length && pageStart(r) !== offset) {
+        offset = pageStart(r)
+        draw()
       }
       let next = root.querySelector('[data-r="' + r + '"][data-c="' + c + '"]')
       if (next) {
@@ -550,6 +579,7 @@ export function mountDirectory({
     draft = null
     flush()
     view = v
+    offset = 0
     filters = {}
     query = ''
     focusId = ''
@@ -834,6 +864,7 @@ export function mountDirectory({
       terms,
     }
   }
+  const collator = new Intl.Collator(undefined, { numeric: true })
   function match(search = makeSearch(query)) {
     return people
       .filter(
@@ -846,8 +877,7 @@ export function mountDirectory({
           ? Number(!!b[order])
           : !b[order]
             ? -1
-            : direction *
-              a[order].localeCompare(b[order], undefined, { numeric: true }),
+            : direction * collator.compare(a[order], b[order]),
       )
   }
   function compareMode() {
@@ -1099,7 +1129,9 @@ export function mountDirectory({
         list.length +
         ' of ' +
         people.length +
-        ' people</span><span>Click a column to sort · select a row to open</span></div><div class=scroll><table><tr>' +
+        ' people</span><span>Click a column to sort · select a row to open</span></div>' +
+        pager(list.length) +
+        '<div class=scroll><table><tr>' +
         keys
           .map(
             (k) =>
@@ -1113,6 +1145,7 @@ export function mountDirectory({
           .join('') +
         '</tr>' +
         list
+          .slice(offset, offset + pageSize)
           .map(
             (p) =>
               '<tr data-action="profile" data-id="' +
@@ -1768,7 +1801,7 @@ export function mountDirectory({
     }
   }
 
-  function flush() {
+  function flush(rebuild = false) {
     if (closed || saving || draft || (modal.open && !profileId) || !pending)
       return
     const next = pending
@@ -1776,7 +1809,7 @@ export function mountDirectory({
     const focusedProfile = profileId
     revision = next.revision
     ;({ people, links } = fromSnapshot(next))
-    if ($('results')) {
+    if ($('results') && !rebuild) {
       for (const select of app.querySelectorAll('[data-filter]')) {
         const key = select.dataset.filter
         select.innerHTML =
@@ -1827,8 +1860,7 @@ export function mountDirectory({
       modal.close()
       profileId = ''
       saving = false
-      flush()
-      if (tableSaved || id) home()
+      flush(tableSaved || Boolean(id))
       if (id && person(id)) profile(id)
       report('Saved.')
     } catch (error) {
@@ -1852,6 +1884,14 @@ export function mountDirectory({
   }
 
   const actions = {
+    previousPage: () => {
+      offset = Math.max(0, offset - pageSize)
+      draw()
+    },
+    nextPage: () => {
+      offset += pageSize
+      draw()
+    },
     appendRow,
     leaveTableEdit,
     saveTable,
@@ -1865,10 +1905,12 @@ export function mountDirectory({
     connect: (element) => edge(null, element.dataset.id),
     close: () => modal.close(),
     clearFilters: () => {
+      offset = 0
       filters = {}
       home()
     },
     sort: (element) => {
+      offset = 0
       direction = order === element.dataset.id ? -direction : 1
       order = element.dataset.id
       draw()
@@ -1890,6 +1932,7 @@ export function mountDirectory({
   const input = (event) => {
     if (event.target.dataset.input === 'command') commandInput()
     if (event.target.dataset.input === 'query') {
+      offset = 0
       query = event.target.value
       draw()
     }
@@ -1898,9 +1941,10 @@ export function mountDirectory({
     const element = event.target
     if (element.dataset.change === 'compare')
       selections[Number(element.dataset.index)] = element.value
-    else if (element.dataset.change === 'filter')
+    else if (element.dataset.change === 'filter') {
+      offset = 0
       filters[element.dataset.filter] = element.value
-    else if (element.dataset.change === 'focus') focusId = element.value
+    } else if (element.dataset.change === 'focus') focusId = element.value
     else return
     draw()
   }

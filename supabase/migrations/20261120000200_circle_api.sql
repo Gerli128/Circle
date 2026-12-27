@@ -82,7 +82,7 @@ $$;
 create function public.circle_manage_member(target uuid, new_role public.circle_role, new_status public.circle_account_status)
 returns void language plpgsql security definer set search_path = '' as $$
 begin
-  perform 1 from public.circle_revision for update;
+  perform 1 from public.circle_revision where singleton for update;
   if circle_private.member_role() is distinct from 'administrator' then
     raise sqlstate 'PT403' using message = 'Administrator access is required.';
   end if;
@@ -94,7 +94,7 @@ begin
   end if;
   insert into public.circle_members(user_id, role, status) values (target, new_role, new_status)
   on conflict (user_id) do update set role = excluded.role, status = excluded.status;
-  update public.circle_revision set revision = revision + 1;
+  update public.circle_revision set revision = revision + 1 where singleton;
 end
 $$;
 
@@ -125,7 +125,7 @@ declare
   record_kind text;
   operation text;
 begin
-  select revision into current_revision from public.circle_revision for update;
+  select revision into current_revision from public.circle_revision where singleton for update;
   role := circle_private.member_role();
   if role is null or role = 'viewer' then
     raise sqlstate 'PT403' using message = 'Editor access is required.';
@@ -227,7 +227,7 @@ begin
       end case;
     end loop;
   end loop;
-  update public.circle_revision set revision = revision + 1 returning revision into current_revision;
+  update public.circle_revision set revision = revision + 1 where singleton returning revision into current_revision;
   return current_revision::text;
 end
 $$;

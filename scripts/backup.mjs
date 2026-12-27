@@ -234,7 +234,7 @@ export async function restoreBackup(archive, verifyOnly = false) {
       const before = join(work, 'before.sql')
       const after = join(work, 'after.sql')
       const watched = ['public.people', 'public.person_notes', 'public.relationships', 'public.circle_members', 'circle_private.person_contacts']
-      await writeFile(before, `select revision from public.circle_revision for update;
+      await writeFile(before, `select revision from public.circle_revision where singleton for update;
         do $$ begin
           if exists (select 1 from auth.users) or exists (select 1 from public.people)
             or exists (select 1 from public.circle_audit) then
@@ -243,7 +243,7 @@ export async function restoreBackup(archive, verifyOnly = false) {
         end $$;
         `+watched.map(table => `alter table ${table} disable trigger user;`).join('\n')+'\n')
       await writeFile(after, watched.map(table => `alter table ${table} enable trigger user;`).join('\n')+
-        `\nupdate public.circle_revision set revision = ${manifest.revision};\n`)
+        `\nupdate public.circle_revision set revision = ${manifest.revision} where singleton;\n`)
       databaseLoadStarted = true
       await command('psql', ['-X', '--single-transaction', '--set=ON_ERROR_STOP=1',
         '--file='+before, '--file='+sql, '--file='+after], { env: postgresEnvironment('CIRCLE_RESTORE_DATABASE_URL') })

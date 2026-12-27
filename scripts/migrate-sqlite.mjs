@@ -5,7 +5,7 @@ import { plan, readSources } from './migration-plan.mjs'
 
 export async function importPlan(db, source) {
   return transaction(db, async () => {
-    await db.query('select revision from public.circle_revision for update')
+    await db.query('select revision from public.circle_revision where singleton for update')
     const prior = await db.query('select id from circle_private.import_batches where fingerprint = $1', [source.fingerprint])
     if (prior.rowCount) return { batchId: prior.rows[0].id, alreadyImported: true }
     const occupied = await db.query('select exists(select 1 from public.people) as occupied')
@@ -53,7 +53,7 @@ export async function importPlan(db, source) {
         counts.relationships !== source.relationships.length || counts.original !== counts.people + counts.relationships) {
       throw new Error('Migrated rows did not match the source counts.')
     }
-    const revision = (await db.query('update public.circle_revision set revision=revision+1 returning revision')).rows[0].revision
+    const revision = (await db.query('update public.circle_revision set revision=revision+1 where singleton returning revision')).rows[0].revision
     await db.query('insert into circle_private.import_batches (id,fingerprint,applied_revision) values ($1,$2,$3)',
       [batchId, source.fingerprint, revision])
     return { batchId, revision }
@@ -62,7 +62,7 @@ export async function importPlan(db, source) {
 
 export async function rollbackImport(db, batchId) {
   return transaction(db, async () => {
-    const revision = (await db.query('select revision from public.circle_revision for update')).rows[0].revision
+    const revision = (await db.query('select revision from public.circle_revision where singleton for update')).rows[0].revision
     const batch = await db.query('select applied_revision from circle_private.import_batches where id=$1', [batchId])
     if (batch.rows[0]?.applied_revision !== revision) {
       throw new Error('The batch is missing or the directory has changed since import. Recover into a clean database from backup.')
@@ -71,7 +71,7 @@ export async function rollbackImport(db, batchId) {
       (select entity_id from circle_private.legacy_sources where batch_id=$1 and entity_type='person')`, [batchId])
     await db.query('delete from circle_private.legacy_sources where batch_id=$1', [batchId])
     await db.query('delete from circle_private.import_batches where id=$1', [batchId])
-    await db.query('update public.circle_revision set revision=revision+1')
+    await db.query('update public.circle_revision set revision=revision+1 where singleton')
   })
 }
 

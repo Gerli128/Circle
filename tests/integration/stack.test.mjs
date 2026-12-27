@@ -234,10 +234,10 @@ test('Shanghai gate is enforced on direct requests, per real session and across 
     assert.equal((await editor.rpc('circle_unlock', { password: phrase+'-'+day })).data, true)
     assert.ifError((await snapshot(editor)).error)
     assert.equal((await snapshot(viewer)).error?.code, 'PT403')
-    await db.query('update circle_private.gate_sessions set access_day=access_day-1')
+    await db.query('update circle_private.gate_sessions set access_day=access_day-1 where access_day is not null')
     assert.equal((await snapshot(editor)).error?.code, 'PT403')
   } finally {
-    await db.query('delete from circle_private.gate_settings')
+    await db.query('delete from circle_private.gate_settings where singleton')
   }
 })
 

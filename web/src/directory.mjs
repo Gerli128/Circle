@@ -1,3 +1,5 @@
+import { mountNetwork } from './network.mjs'
+import { palette } from './graph.mjs'
 import { validateRows, exactPeople, clipboardRows } from './validation.mjs'
 import {
   directoryChanges,
@@ -47,24 +49,7 @@ export function mountDirectory({
     domestic: 'Domestic',
   }
   if (administrator) fields.phone = 'Phone'
-  const types = [
-    'Friends',
-    'Dating',
-    'Roommates',
-    'Classmates',
-    'Family',
-    'Conflict',
-    'Acquaintances',
-  ]
-  const colors = [
-    '#357e6d',
-    '#d95786',
-    '#507ac4',
-    '#ad8536',
-    '#9164ba',
-    '#d84a32',
-    '#889890',
-  ]
+  const types = Object.keys(palette)
   const pastel = [
     '#cfe6df',
     '#ffdfc2',
@@ -169,7 +154,7 @@ export function mountDirectory({
   }
   const newId = () => crypto.randomUUID()
   let draft = null,
-    networkStop = () => {}
+    network
   function parseCommand(input) {
     const raw = input.trim(),
       add = /^(?:\/add|add(?: person)?)(?=\s|$)/i.test(raw)
@@ -562,11 +547,7 @@ export function mountDirectory({
                 '<button data-action="clearFilters">Clear filters</button></div></details></div>'
               : '') +
             '<div id=results></div>'
-          : '<div class=row><div class=grow><h1>Relationship network</h1><p class=muted>Explore social clusters. People with stronger connections are pulled closer together.</p></div>' +
-            (canEdit
-              ? '<button class=primary data-action="edge">＋ Add connection</button>'
-              : '') +
-            '</div><div id=results></div>')
+          : '<div id=results></div>')
     if ($('commandForm'))
       $('commandForm').onsubmit = (e) => {
         e.preventDefault()
@@ -1011,7 +992,6 @@ export function mountDirectory({
     )
   }
   function draw() {
-    networkStop()
     const search =
       view === 'Network' ||
       draft ||
@@ -1159,8 +1139,10 @@ export function mountDirectory({
         '</table></div>'
       return
     }
-    root.innerHTML = network(people)
-    startNetwork3D()
+    network ??= mountNetwork(root, focusId, canEdit, profile, (id) =>
+      edge(null, id),
+    )
+    network.receive(people, links)
   }
   function show(html, id = '') {
     profileId = id
@@ -1463,7 +1445,7 @@ export function mountDirectory({
           esc(displayName(person(l.a))) +
           ' · ' +
           esc(displayName(person(l.b))) +
-          '</p><p>Closeness ' +
+          '</p><p>Strength ' +
           esc(l.level) +
           '/5</p><p>' +
           esc(l.description) +
@@ -1478,7 +1460,7 @@ export function mountDirectory({
         choose(l.b || people.find((p) => p.id !== l.a).id) +
         '</select></label><label>Relationship<select name=type>' +
         options(types, l.type) +
-        '</select></label><label>Closeness · 1 distant to 5 closest<select name=level>' +
+        '</select></label><label>Strength · 1 low to 5 high<select name=level>' +
         options(['1', '2', '3', '4', '5'], l.level) +
         '</select></label><label>Description<textarea name=description maxlength=4000>' +
         esc(l.description) +
@@ -1497,6 +1479,8 @@ export function mountDirectory({
       e.preventDefault()
       let x = Object.fromEntries(new FormData(e.target))
       if (
+        !person(x.a) ||
+        !person(x.b) ||
         x.a === x.b ||
         rest.some(
           (y) =>
@@ -1509,299 +1493,10 @@ export function mountDirectory({
       save(people, [...rest, { ...x, id: id || crypto.randomUUID() }])
     }
   }
-  function network(list) {
-    list = list.filter(
-      (p) =>
-        !focusId ||
-        p.id === focusId ||
-        edges(focusId).some((l) => other(l, focusId) === p.id),
-    )
-    const filtered = new Map(list.map((p) => [p.id, p]))
-    let nodes = [...filtered.values()],
-      edgesNow = links.filter((l) => filtered.has(l.a) && filtered.has(l.b))
-    const legend = types
-      .map((t, i) => '<span style="color:' + colors[i] + '">● ' + t + '</span>')
-      .join('')
-    return (
-      '<div class=network-tools><select aria-label="Focus person" data-change="focus"><option value="">All people</option>' +
-      choose(focusId) +
-      '</select><button data-action="resetNetwork">Reset view</button><span class=grow></span><span class=muted>' +
-      nodes.length +
-      ' people · ' +
-      edgesNow.length +
-      ' relationships</span></div><div class=legend>' +
-      legend +
-      '</div><div class=network-shell><canvas id=network3d aria-label="Interactive three-dimensional relationship network"></canvas></div><div class=network-note>Drag to rotate · scroll or pinch to zoom · select a node to open a profile. Closer relationships have thicker links. Groups form naturally from the manually recorded connections.</div>'
-    )
+  function networkStop() {
+    network?.dispose()
+    network = null
   }
-  function resetNetwork() {
-    focusId = ''
-    draw()
-  }
-  function startNetwork3D() {
-    const canvas = $('network3d')
-    if (!canvas) return
-    const ctx = canvas.getContext('2d'),
-      box = canvas.getBoundingClientRect(),
-      dpr = Math.min(devicePixelRatio || 1, 2)
-    canvas.width = box.width * dpr
-    canvas.height = box.height * dpr
-    ctx.scale(dpr, dpr)
-    const W = box.width,
-      H = box.height,
-      ps = people.filter(
-        (p) =>
-          !focusId ||
-          p.id === focusId ||
-          edges(focusId).some((l) => other(l, focusId) === p.id),
-      ),
-      ids = new Set(ps.map((p) => p.id)),
-      es = links.filter((l) => ids.has(l.a) && ids.has(l.b))
-    const n = ps.length,
-      pts = ps.map((p, i) => {
-        let a = i * 2.399963,
-          r = 105 + Math.sqrt(i + 1) * 23
-        return {
-          p,
-          x: Math.cos(a) * r,
-          y: Math.sin(a * 1.31) * r * 0.7,
-          z: Math.sin(a) * r * 0.8,
-          vx: 0,
-          vy: 0,
-          vz: 0,
-        }
-      }),
-      byId = new Map(pts.map((v) => [v.p.id, v]))
-    let rotX = -0.28,
-      rotY = 0.25,
-      zoom = 1,
-      drag = null,
-      raf = 0,
-      selected = null,
-      dirty = true
-    const pointers = new Map()
-    let pinch = 0
-    // Seed the layout by graph communities, then relax connected nodes toward one another.
-    for (
-      let k = 0;
-      k < Math.min(150, Math.max(20, Math.floor(18000000 / (n * n || 1))));
-      k++
-    ) {
-      for (let i = 0; i < n; i++)
-        for (let j = i + 1; j < n; j++) {
-          let a = pts[i],
-            b = pts[j],
-            dx = a.x - b.x,
-            dy = a.y - b.y,
-            dz = a.z - b.z,
-            d2 = dx * dx + dy * dy + dz * dz + 1,
-            f = 5000 / d2 / Math.sqrt(d2)
-          a.vx += dx * f * 0.12
-          a.vy += dy * f * 0.12
-          a.vz += dz * f * 0.12
-          b.vx -= dx * f * 0.12
-          b.vy -= dy * f * 0.12
-          b.vz -= dz * f * 0.12
-        }
-      for (const e of es) {
-        let a = byId.get(e.a),
-          b = byId.get(e.b)
-        if (!a || !b) continue
-        let dx = b.x - a.x,
-          dy = b.y - a.y,
-          dz = b.z - a.z,
-          d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1,
-          target =
-            e.type === 'Conflict' ? 240 : 45 + (5 - Number(e.level)) * 30,
-          f = ((d - target) * 0.075) / d
-        a.vx += dx * f
-        a.vy += dy * f
-        a.vz += dz * f
-        b.vx -= dx * f
-        b.vy -= dy * f
-        b.vz -= dz * f
-      }
-      for (const a of pts) {
-        a.vx += -a.x * 0.0008
-        a.vy += -a.y * 0.0008
-        a.vz += -a.z * 0.0008
-        let speed = Math.hypot(a.vx, a.vy, a.vz),
-          cap = Math.min(1, 12 / (speed || 1))
-        a.x += a.vx * cap
-        a.y += a.vy * cap
-        a.z += a.vz * cap
-        a.vx *= 0.82
-        a.vy *= 0.82
-        a.vz *= 0.82
-      }
-    }
-    const radius = Math.max(1, ...pts.map((a) => Math.hypot(a.x, a.y, a.z))),
-      fit = Math.min(
-        1,
-        Math.max(0.03, (Math.min(W, H) / 2 - 40) / (radius * 1.35)),
-      )
-    function project(a) {
-      let cy = Math.cos(rotY),
-        sy = Math.sin(rotY),
-        cx = Math.cos(rotX),
-        sx = Math.sin(rotX),
-        x = a.x * cy - a.z * sy,
-        z = a.x * sy + a.z * cy,
-        y = a.y * cx - z * sx
-      z = a.y * sx + z * cx
-      let depth = 1 / (1 + z / (radius * 3))
-      return {
-        x: W / 2 + x * depth * zoom * fit,
-        y: H / 2 + y * depth * zoom * fit,
-        z,
-        scale: depth * zoom * Math.sqrt(fit),
-      }
-    }
-    function frame() {
-      if (!canvas.isConnected) return
-      if (!dirty) {
-        raf = requestAnimationFrame(frame)
-        return
-      }
-      dirty = false
-      ctx.clearRect(0, 0, W, H)
-      let projected = new Map(pts.map((a) => [a.p.id, project(a)]))
-      // soft depth grid / ambient points
-      for (let i = 0; i < 70; i++) {
-        let x = (i * 97) % W,
-          y = (i * 151) % H
-        ctx.fillStyle = 'rgba(190,210,195,.10)'
-        ctx.fillRect(x, y, 1, 1)
-      }
-      for (const e of es) {
-        let a = projected.get(e.a),
-          b = projected.get(e.b)
-        if (!a || !b) continue
-        let c = colors[types.indexOf(e.type)] || '#8b9991'
-        ctx.beginPath()
-        ctx.moveTo(a.x, a.y)
-        ctx.lineTo(b.x, b.y)
-        ctx.strokeStyle = c
-        ctx.globalAlpha = 0.22 + Number(e.level) * 0.095
-        ctx.lineWidth =
-          (0.6 + Number(e.level) * 0.62) * Math.min(a.scale, b.scale)
-        ctx.stroke()
-        ctx.globalAlpha = 1
-      }
-      let sorted = [...pts].sort(
-        (a, b) => projected.get(b.p.id).z - projected.get(a.p.id).z,
-      )
-      for (const a of sorted) {
-        let q = projected.get(a.p.id),
-          r = Math.max(4.5, 8 * q.scale),
-          active = selected === a.p.id || focusId === a.p.id
-        ctx.beginPath()
-        ctx.arc(q.x, q.y, r + (active ? 3 : 0), 0, Math.PI * 2)
-        ctx.fillStyle = active ? '#d7f5a5' : '#c5d4cc'
-        ctx.shadowColor = active ? '#d7f5a5' : '#8ab4a0'
-        ctx.shadowBlur = active ? 20 : 10
-        ctx.fill()
-        ctx.shadowBlur = 0
-        ctx.lineWidth = 1.3
-        ctx.strokeStyle = '#263a32'
-        ctx.stroke()
-        if (q.scale > 0.58) {
-          ctx.font = 11 * q.scale + 1 + 'px Inter,system-ui'
-          ctx.textAlign = 'center'
-          ctx.fillStyle = '#e0e7e2'
-          ctx.fillText(
-            displayName(a.p).length > 19
-              ? displayName(a.p).slice(0, 18) + '…'
-              : displayName(a.p),
-            q.x,
-            q.y + r + 14 * q.scale,
-          )
-        }
-      }
-      raf = requestAnimationFrame(frame)
-    }
-    frame()
-    canvas.onpointerdown = (e) => {
-      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
-      if (pointers.size === 1)
-        drag = { x: e.clientX, y: e.clientY, moved: false }
-      else {
-        drag = null
-        const [a, b] = pointers.values()
-        pinch = Math.hypot(a.x - b.x, a.y - b.y)
-      }
-      canvas.setPointerCapture(e.pointerId)
-    }
-    canvas.onpointermove = (e) => {
-      if (!pointers.has(e.pointerId)) return
-      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
-      if (pointers.size === 2) {
-        const [a, b] = pointers.values(),
-          d = Math.hypot(a.x - b.x, a.y - b.y)
-        if (pinch > 0) zoom = Math.max(0.45, Math.min(3, (zoom * d) / pinch))
-        pinch = d
-        dirty = true
-        return
-      }
-      if (!drag) return
-      const dx = e.clientX - drag.x,
-        dy = e.clientY - drag.y
-      if (Math.abs(dx) + Math.abs(dy) > 2) drag.moved = true
-      rotY += dx * 0.008
-      rotX = Math.max(-1.4, Math.min(1.4, rotX + dy * 0.008))
-      drag.x = e.clientX
-      drag.y = e.clientY
-      dirty = true
-    }
-    canvas.onpointerup = (e) => {
-      if (pointers.size === 1 && drag && !drag.moved) {
-        let rect = canvas.getBoundingClientRect(),
-          x = e.clientX - rect.left,
-          y = e.clientY - rect.top,
-          best = null,
-          dist = 24
-        for (const a of pts) {
-          let q = project(a),
-            d = Math.hypot(q.x - x, q.y - y)
-          if (d < dist) {
-            dist = d
-            best = a.p
-          }
-        }
-        if (best) {
-          selected = best.id
-          dirty = true
-          profile(best.id)
-        }
-      }
-      pointers.delete(e.pointerId)
-      drag = null
-      pinch = 0
-    }
-    canvas.onpointercancel = () => {
-      pointers.clear()
-      drag = null
-      pinch = 0
-    }
-    canvas.onwheel = (e) => {
-      e.preventDefault()
-      zoom = Math.max(0.45, Math.min(3, zoom * (e.deltaY > 0 ? 0.92 : 1.08)))
-      dirty = true
-    }
-    canvas.oncontextmenu = (e) => e.preventDefault()
-    const resize = () => {
-      if (canvas.isConnected) {
-        networkStop()
-        startNetwork3D()
-      }
-    }
-    window.addEventListener('resize', resize)
-    networkStop = () => {
-      cancelAnimationFrame(raf)
-      window.removeEventListener('resize', resize)
-    }
-  }
-
   function flush(rebuild = false) {
     if (saveRejected && !draft && !modal.open && !closed) {
       saveRejected = false
@@ -1814,7 +1509,7 @@ export function mountDirectory({
     const focusedProfile = profileId
     revision = next.revision
     ;({ people, links } = fromSnapshot(next))
-    if ($('results') && !rebuild) {
+    if ($('results') && (!rebuild || view === 'Network')) {
       for (const select of app.querySelectorAll('[data-filter]')) {
         const key = select.dataset.filter
         select.innerHTML =
@@ -1903,7 +1598,6 @@ export function mountDirectory({
     leaveTableEdit,
     saveTable,
     enterTableEdit,
-    resetNetwork,
     setView: (element) => setView(element.dataset.view),
     profile: (element) => profile(element.dataset.id),
     edit: (element) => edit(element.dataset.id),
@@ -1951,8 +1645,7 @@ export function mountDirectory({
     else if (element.dataset.change === 'filter') {
       offset = 0
       filters[element.dataset.filter] = element.value
-    } else if (element.dataset.change === 'focus') focusId = element.value
-    else return
+    } else return
     draw()
   }
   const close = () => {

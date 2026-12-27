@@ -206,6 +206,13 @@ export function mountDirectory({
       if (Object.hasOwn(values, k)) throw Error('Repeated field: ' + k)
       if (!v || v.startsWith(':'))
         throw Error('Supply a value. Clear profile fields in Edit profile.')
+      if (
+        !['newNote', 'replaceNote'].includes(k) &&
+        /\s(?:student id|school year|birth year|chinese name|[a-z]+)\s*:/i.test(
+          v,
+        )
+      )
+        throw Error('Start each field with #, for example #room: 235.')
       values[k] = v
     }
     if (
@@ -617,25 +624,12 @@ export function mountDirectory({
       .filter((x) => x[1] <= 1)
     return close.length === 1 ? close[0][0] : -1
   }
-  function identity(t) {
-    const k = words(t)
-    if (!k) return []
-    let exact = people.filter((p) =>
-      [p.name, p.cn, p.sid].some((v) => words(v) === k),
-    )
-    if (exact.length) return exact
-    return people.filter((p) =>
-      [p.name, p.cn, p.sid].some(
-        (v) => words(v).startsWith(k) || tokens(v).includes(k),
-      ),
-    )
-  }
   function relationFilter(q) {
     const rel = q.match(
       /\b(roommates?|friends?|connected|dating|classmates?|partners?)\s+(?:(?:of|with|to|is)\s+)?(.+)/i,
     )
     if (!rel) return null
-    let t = identity(rel[2].trim().replace(/[?？]+$/, ''))
+    const t = exactPeople(people, rel[2].trim().replace(/[?？]+$/, ''))
     if (t.length !== 1) return { test: () => false }
     let id = t[0],
       kind = rel[1].toLowerCase(),
@@ -664,11 +658,11 @@ export function mountDirectory({
     }
   }
   function makeSearch(raw) {
-    const q = words(raw)
-    if (!q) return { test: () => !raw.trim(), terms: [] }
+    if (!raw.trim()) return { test: () => true, terms: [] }
     const exact = exactPeople(people, raw)
     if (exact.length)
       return { test: (p) => exact.includes(p), terms: [raw.trim()] }
+    if (!words(raw)) return { test: () => false, terms: [] }
     const relation = relationFilter(raw.trim())
     if (relation) return { ...relation, terms: [raw.trim()] }
     const criteria = [],
@@ -767,9 +761,18 @@ export function mountDirectory({
       )
       for (const alias of group) dict.set(alias, ids)
     }
-    const ts = tokens(rest)
     const byStudentId = new Map(
       people.filter((p) => p.sid).map((p) => [p.sid, p]),
+    )
+    // Resolve whole ID strings before word normalization strips punctuation or case.
+    const ts = tokens(
+      rest.replace(/[^\s,]+/g, (part) => {
+        const match = byStudentId.get(part)
+        if (!match) return part
+        criteria.push((p) => p === match)
+        terms.push(part)
+        return ' '
+      }),
     )
     const schoolYears = new Set(people.map((p) => p.year))
     for (let i = 0; i < ts.length;) {
@@ -791,14 +794,11 @@ export function mountDirectory({
         }
       }
       if (found) continue
-      const byId = byStudentId.get(t)
-      if (byId || /^\d+$/.test(t)) {
+      if (/^\d+$/.test(t)) {
         criteria.push((p) =>
-          byId
-            ? p === byId
-            : t.length === 4 && schoolYears.has(t)
-              ? p.year === t
-              : tokens(p.room).includes(t) || p.group === t,
+          t.length === 4 && schoolYears.has(t)
+            ? p.year === t
+            : tokens(p.room).includes(t) || p.group === t,
         )
         terms.push(t)
         i++
@@ -949,7 +949,11 @@ export function mountDirectory({
                 ([k, label]) =>
                   '<div class="compare-field' +
                   (p[k] &&
-                  new Set(ps.map((x) => norm(x[k])).filter(Boolean)).size > 1
+                  new Set(
+                    ps
+                      .map((x) => (k === 'sid' ? x[k] : norm(x[k])))
+                      .filter(Boolean),
+                  ).size > 1
                     ? ' differs'
                     : '') +
                   '"><small>' +

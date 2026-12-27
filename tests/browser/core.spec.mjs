@@ -145,6 +145,8 @@ test('unsafe commands cannot preview, ID disambiguates and note append stays sep
     '/update 001 #room: 2 #room: 3',
     '/add #name: A #birthday: 02-31',
     '/update 001 #room: 3 #',
+    '/update 001 #room: 3 country: Japan',
+    '/update 001 #id: 002 #room: 3',
   ]) {
     await q.fill(value)
     await q.press('Enter')
@@ -293,4 +295,36 @@ test('filtered edits preserve hidden people and check their student IDs', async 
     student_id: '004',
     operation: 'upsert',
   })
+})
+
+test('mixed queries respect punctuation and case in exact student IDs', async ({
+  page,
+}) => {
+  const q = await open(page)
+  await page.evaluate(() =>
+    directory.receive({
+      revision: '2',
+      notes: [],
+      relationships: [],
+      people: [
+        {
+          id: 'a',
+          english_name: 'Ara',
+          student_id: 'ID-00A',
+          country: 'Japan',
+        },
+        {
+          id: 'b',
+          english_name: 'Bea',
+          student_id: 'ID-00a',
+          country: 'Japan',
+        },
+      ],
+    }),
+  )
+  await q.fill('Japan ID-00A')
+  await expect(page.locator('.result-row')).toHaveCount(1)
+  await expect(page.locator('.result-row')).toContainText('Ara')
+  await q.fill('compare ID-00A, ID-00a')
+  await expect(page.locator('.compare-card')).toHaveCount(2)
 })

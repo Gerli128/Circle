@@ -140,3 +140,288 @@ test('two browsers share edits and prevent a stale table draft from overwriting 
     for (const account of [editor, second, viewer]) await admin.auth.admin.deleteUser(account.id)
   }
 })
+// Reuse the real login, RPC and account helpers above. Never run against hosted services.
+async function disposable(browser, run) {
+  for (const key of [
+    'CIRCLE_ORIGIN',
+    'VITE_SUPABASE_URL',
+    'CIRCLE_DATABASE_URL',
+  ]) {
+    expect(['127.0.0.1', 'localhost', '[::1]']).toContain(
+      new URL(process.env[key]).hostname,
+    )
+  }
+  const admin = adminClient()
+  const db = await connect()
+  const accounts = [],
+    pages = []
+  const marker = randomUUID().slice(0, 8)
+  const ids = ['001', '002', '003'].map((prefix) => prefix + marker)
+  async function member(role) {
+    const account = await createAccount(admin, role)
+    accounts.push(account)
+    const page = await browser.newPage()
+    pages.push(page)
+    await login(page, account.email)
+    return page
+  }
+  async function photos() {
+    return (
+      await db.query(
+        "select name from storage.objects where bucket_id='circle-photos' and split_part(name,'/',1)=any($1::text[]) order by name",
+        [accounts.map((a) => a.id)],
+      )
+    ).rows.map((row) => row.name)
+  }
+  try {
+    await run({ member, ids, marker, db, photos, accounts })
+  } finally {
+    await Promise.all(pages.map((page) => page.close()))
+    try {
+      await db.query(
+        'delete from public.people where student_id=any($1::text[])',
+        [ids],
+      )
+      const paths = await photos()
+      if (paths.length)
+        expect(
+          (await admin.storage.from('circle-photos').remove(paths)).error,
+        ).toBeNull()
+    } finally {
+      await db.end()
+      for (const account of accounts)
+        expect((await admin.auth.admin.deleteUser(account.id)).error).toBeNull()
+    }
+  }
+}
+
+const button = (page, name) => page.getByRole('button', { name, exact: true })
+async function command(page, value) {
+  const search = page.getByLabel('Search or command')
+  await search.fill(value)
+  await search.press('Enter')
+  await saveFrom(page, page.locator('#confirmCommand'))
+  await expect(page.locator('dialog h2').first()).toBeVisible()
+  await expect(page.locator('#confirmCommand')).toHaveCount(0)
+  await button(page, 'Close').click()
+}
+async function openById(page, id) {
+  await page.getByLabel('Search or command').fill(id)
+  await page.getByRole('button', { name: 'Open full profile' }).click()
+  await expect(page.locator('dialog')).toContainText(id)
+}
+async function preview(page, color) {
+  await button(page, 'Edit profile').click()
+  const data = await page.evaluate((fill) => {
+    const canvas = document.createElement('canvas')
+    const context = canvas.getContext('2d')
+    context.fillStyle = fill
+    context.fillRect(0, 0, 300, 150)
+    return canvas.toDataURL().split(',')[1]
+  }, color)
+  await page
+    .locator('#pic')
+    .setInputFiles({
+      name: 'fixture.png',
+      mimeType: 'image/png',
+      buffer: Buffer.from(data, 'base64'),
+    })
+  await expect(page.locator('#preview canvas')).toHaveAttribute('width', '200')
+}
+
+test('private replacement rollback, author edits and administrator moderation', async ({
+  browser,
+}) => {
+  test.setTimeout(120000)
+  await disposable(browser, async ({ member, ids, db, photos, accounts }) => {
+    const author = await member('editor')
+    await command(author, `/add #name: Fixture Reed #id: ${ids[0]}`)
+    await openById(author, ids[0])
+    await preview(author, '#234567')
+    await author.locator('[name=room]').fill('Lab 4')
+    await saveFrom(author, button(author, 'Save profile'))
+    await expect(author.locator('dialog img[src^="blob:"]')).toBeVisible()
+    await expect(author.locator('dialog')).toContainText('Lab 4')
+    const original = await photos()
+    expect(original).toHaveLength(1)
+    await button(author, 'Close').click()
+    await command(author, `/update ${ids[0]} #notes: Fictional chess club`)
+    await openById(author, ids[0])
+    await button(author, 'Edit note').click()
+    await author
+      .getByLabel('Note', { exact: true })
+      .fill('Fictional music club')
+    await saveFrom(author, button(author, 'Save note'))
+    await expect(author.locator('.directory-note')).toContainText(
+      'Fictional music club',
+    )
+    const note = (
+      await db.query(
+        'select id,author_id from public.person_notes where author_id=$1',
+        [accounts[0].id],
+      )
+    ).rows[0]
+    expect(note.author_id).toBe(accounts[0].id)
+    const other = await member('editor')
+    await openById(other, ids[0])
+    await expect(other.locator('.directory-note')).toContainText(
+      'Fictional music club',
+    )
+    await expect(button(other, 'Edit note')).toHaveCount(0)
+    await button(other, 'Close').click()
+    await other.locator('#q').fill(`/update ${ids[0]} #delete note: ${note.id}`)
+    await other.locator('#q').press('Enter')
+    await expect(other.locator('#commandStatus')).toContainText('you can edit')
+    await preview(author, '#992244')
+    await command(other, `/update ${ids[0]} #room: Lab 5`)
+    await expect(author.locator('.sync-line')).toContainText(
+      'Updates are waiting',
+      { timeout: 20000 },
+    )
+    const [rejection] = await Promise.all([
+      author.waitForResponse((response) =>
+        response.url().endsWith('/api/rpc/circle_apply'),
+      ),
+      button(author, 'Save profile').click(),
+    ])
+    expect(rejection.status()).toBe(409)
+    expect(await rejection.json()).toMatchObject({
+      code: 'PT409',
+      cleanupPending: false,
+    })
+    await expect(author.locator('dialog [role=alert]')).toContainText(
+      'Someone else saved changes',
+    )
+    await expect(author.locator('#preview canvas')).toBeVisible()
+    expect(await photos()).toEqual(original)
+    expect(
+      (
+        await db.query(
+          'select photo_key,room from public.people where student_id=$1',
+          [ids[0]],
+        )
+      ).rows,
+    ).toEqual([{ photo_key: original[0], room: 'Lab 5' }])
+    const moderator = await member('administrator')
+    await openById(moderator, ids[0])
+    await expect(moderator.locator('dialog img[src^="blob:"]')).toBeVisible()
+    await button(moderator, 'Edit note').click()
+    moderator.once('dialog', (dialog) => dialog.accept())
+    await saveFrom(moderator, button(moderator, 'Delete note'))
+    await expect(moderator.locator('#noteForm')).toHaveCount(0)
+    expect(
+      (
+        await db.query('select id from public.person_notes where id=$1', [
+          note.id,
+        ])
+      ).rowCount,
+    ).toBe(0)
+  })
+})
+
+test('exact comparison and filtered spreadsheet transactions across two sessions', async ({
+  browser,
+}) => {
+  test.setTimeout(120000)
+  await disposable(browser, async ({ member, ids, db, marker }) => {
+    const page = await member('editor')
+    const name = 'Fictional Echo ' + marker
+    await command(
+      page,
+      `/add #name: ${name} #id: ${ids[0]} #country: Japan #room: 200`,
+    )
+    await command(
+      page,
+      `/add #name: ${name} #id: ${ids[1]} #country: Japan #room: 100`,
+    )
+    await command(
+      page,
+      `/add #name: Fictional Zed #id: ${ids[2]} #country: Chile`,
+    )
+    const search = page.locator('#q')
+    await search.fill(`compare ${name}, ${ids[2]}`)
+    await expect(page.locator('#results')).toContainText('unique full name')
+    await search.fill('compare ' + ids.slice(0, 2).join(', '))
+    await expect(page.locator('.compare-card')).toHaveCount(2)
+    await expect(
+      page.locator('.compare-card').first().locator('.differs'),
+    ).toContainText([ids[0], '200'])
+    await search.fill('compare ' + ids.join(', '))
+    await expect(page.locator('.compare-card')).toHaveCount(3)
+    const missing = page
+      .locator('.compare-card')
+      .last()
+      .locator('.compare-field')
+      .filter({ hasText: 'Room' })
+    await expect(missing).toContainText('—')
+    await expect(missing).not.toHaveClass(/differs/)
+    await button(page, 'Table').click()
+    await page.locator('summary').click()
+    await page.getByLabel('Country', { exact: true }).selectOption('Japan')
+    await page.locator('summary').click()
+    await page.locator('th[data-id=room]').click()
+    await expect(page.locator('tr').nth(1)).toContainText(ids[1])
+    await button(page, 'Edit table').click()
+    const cell = page.getByLabel('Student ID row 1', { exact: true })
+    await cell.evaluate((el, id) => {
+      const clipboardData = new DataTransfer()
+      clipboardData.setData(
+        'text/plain',
+        [id + '\tJapan\t2026', id + '\tJapan\t2025'].join('\r\n'),
+      )
+      el.dispatchEvent(
+        new ClipboardEvent('paste', {
+          clipboardData,
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+    }, ids[2])
+    await button(page, 'Save changes').click()
+    await expect(page.locator('#rowErrors')).toContainText('Row 1')
+    await expect(page.locator('#rowErrors')).toContainText('Row 2')
+    await cell.fill(ids[1])
+    await page.getByLabel('Student ID row 2', { exact: true }).fill(ids[0])
+    await page.getByLabel('Major row 1', { exact: true }).fill('Physics')
+    await saveFrom(page, button(page, 'Save changes'))
+    await expect(button(page, 'Edit table')).toBeVisible()
+    const rows = async () =>
+      (
+        await db.query(
+          'select student_id,school_year,major,country from public.people where student_id=any($1::text[]) order by student_id',
+          [ids],
+        )
+      ).rows
+    expect(await rows()).toEqual([
+      {
+        student_id: ids[0],
+        school_year: '2025',
+        major: null,
+        country: 'Japan',
+      },
+      {
+        student_id: ids[1],
+        school_year: '2026',
+        major: 'Physics',
+        country: 'Japan',
+      },
+      { student_id: ids[2], school_year: null, major: null, country: 'Chile' },
+    ])
+    await button(page, 'Edit table').click()
+    const major = page.getByLabel('Major row 1', { exact: true })
+    await major.fill('Stale fixture')
+    const second = await member('editor')
+    await command(second, `/update ${ids[2]} #major: Literature`)
+    await button(page, 'Save changes').click()
+    await expect(page.locator('.sync-line')).toContainText(
+      'Someone else saved changes',
+    )
+    await expect(major).toHaveValue('Stale fixture')
+    expect((await rows()).map((row) => row.major)).toEqual([
+      null,
+      'Physics',
+      'Literature',
+    ])
+    await button(page, 'Cancel').click()
+  })
+})

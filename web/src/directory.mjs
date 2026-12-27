@@ -1,3 +1,4 @@
+import { validateRows, exactPeople, clipboardRows } from './validation.mjs'
 import {
   directoryChanges,
   displayName,
@@ -11,13 +12,13 @@ export function mountDirectory({
   userId,
   apply,
   getPhoto,
-  uploadPhoto,
   report,
 }) {
   const $ = (id) => document.getElementById(id)
   let revision = '0',
     pending,
     saving = false,
+    saveRejected = false,
     profileId = '',
     closed = false
   const canEdit = role !== 'viewer'
@@ -113,7 +114,10 @@ export function mountDirectory({
     opts(
       people.map((p) => [
         p.id,
-        displayName(p) + ' · ' + (p.sid || p.cn || p.year || p.id.slice(0, 5)),
+        displayName(p) +
+          ' · ' +
+          (p.sid ||
+            [p.cn, p.year, p.id.slice(0, 8)].filter(Boolean).join(' · ')),
       ]),
       val,
     )
@@ -160,27 +164,18 @@ export function mountDirectory({
     phone: 'phone',
     notes: 'newNote',
     note: 'newNote',
+    'replace note': 'replaceNote',
+    'delete note': 'deleteNote',
   }
   const newId = () => crypto.randomUUID()
   let draft = null,
     networkStop = () => {}
-  function validatePeople(rows) {
-    const ids = new Set()
-    for (const p of rows) {
-      if (p.sid) {
-        if (ids.has(p.sid)) return 'Duplicate student ID: ' + p.sid
-        ids.add(p.sid)
-      }
-      if (p.birthYear && !/^\d{4}$/.test(p.birthYear))
-        return displayName(p) + ': birth year must be YYYY.'
-      if (p.birthday && !valid(p.birthday, p.birthYear))
-        return displayName(p) + ': birthday must be MM-DD.'
-    }
-    return ''
-  }
   function parseCommand(input) {
     const raw = input.trim(),
       add = /^(?:\/add|add(?: person)?)(?=\s|$)/i.test(raw)
+    if (raw.includes('\0')) throw Error('Invalid command character.')
+    if (!add && !/^(?:#|\/?update(?=\s|$))/i.test(raw))
+      throw Error('Unsupported command. Use /add, /update or /compare.')
     let body = raw.replace(
       /^(?:\/add|add(?: person)?|\/update|update)(?=\s|$)\s*/i,
       '',
@@ -193,36 +188,71 @@ export function mountDirectory({
       throw Error(
         'Use /add #name: Alex #country: China or /update Alex #room: 234.',
       )
+    if (/\S#/.test(body)) throw Error('Separate fields with spaces.')
     for (const t of tags) {
       let chunk = t[1].trim(),
         ix = chunk.indexOf(':')
       if (ix < 0) {
-        if (target) throw Error('Use only one person selector.')
+        if (!chunk || t !== tags[0] || target)
+          throw Error('Use only one person selector.')
         target = chunk.replace(/^name\s+/i, '').trim()
         continue
       }
-      let k = aliases[norm(chunk.slice(0, ix)).replace(/[_-]/g, ' ')],
+      const field = norm(chunk.slice(0, ix)).replace(/[_-]/g, ' '),
+        k = aliases[field],
         v = chunk.slice(ix + 1).trim()
-      if (!k) throw Error('Unknown field: ' + chunk.slice(0, ix))
+      if (!Object.hasOwn(aliases, field) || (k === 'phone' && !administrator))
+        throw Error('Unknown field: ' + chunk.slice(0, ix))
       if (Object.hasOwn(values, k)) throw Error('Repeated field: ' + k)
+      if (!v || v.startsWith(':'))
+        throw Error('Supply a value. Clear profile fields in Edit profile.')
+      if (
+        !['newNote', 'replaceNote'].includes(k) &&
+        /\s(?:student id|school year|birth year|chinese name|[a-z]+)\s*:/i.test(
+          v,
+        )
+      )
+        throw Error('Start each field with #, for example #room: 235.')
       values[k] = v
     }
+    if (
+      [values.newNote, values.replaceNote, values.deleteNote].filter(Boolean)
+        .length > 1
+    )
+      throw Error('Use one note operation at a time.')
     if (add) {
+      if (values.replaceNote || values.deleteNote || (target && values.name))
+        throw Error('Conflicting creation fields.')
       if (!values.name && target) values.name = target
       if (!values.name) throw Error('Add a name with #name: ...')
       return { add: true, values, p: { id: newId(), name: values.name } }
+    }
+    if (values.sid) {
+      const found = people.find((p) => p.sid === values.sid)
+      if (
+        target &&
+        target !== values.sid &&
+        people.some((p) => p.sid === target)
+      )
+        throw Error('Conflicting student IDs.')
+      if (
+        !found ||
+        (target &&
+          target !== values.sid &&
+          ![found.name, found.cn].some((n) => n && norm(n) === norm(target)))
+      )
+        throw Error(
+          'Student ID not found or selector conflicts. Edit IDs in the profile.',
+        )
+      target = values.sid
+      delete values.sid
     }
     if (!target && values.name) {
       target = values.name
       delete values.name
     }
     if (!target) throw Error('Identify the person by full name or student ID.')
-    const identifiers = people.filter((p) => norm(p.sid) === norm(target))
-    let matches = identifiers.length
-      ? identifiers
-      : people.filter((p) =>
-          [p.name, p.cn].some((v) => norm(v) === norm(target)),
-        )
+    const matches = exactPeople(people, target)
     if (matches.length !== 1)
       throw Error(
         matches.length
@@ -231,19 +261,43 @@ export function mountDirectory({
       )
     if (!Object.keys(values).length)
       throw Error('Include a field to update, e.g. #room: 234.')
-    return { add: false, values, p: matches[0] }
+    const p = matches[0],
+      notes = []
+    if (values.replaceNote || values.deleteNote) {
+      const operation = values.replaceNote || values.deleteNote,
+        id = operation.split(/\s+/, 1)[0]
+      const original = p.noteRows.find((n) => n.id === id)
+      if (!original || (!administrator && original.author_id !== userId))
+        throw Error('Choose a note ID you can edit on this profile.')
+      const text = operation.slice(id.length).trim()
+      if (values.deleteNote) {
+        if (text) throw Error('Delete note takes only a note ID.')
+        notes.push({ id, operation: 'delete' })
+      } else {
+        if (!text || [...text].length > 10000)
+          throw Error(
+            'Include replacement text after the note ID (up to 10000 characters).',
+          )
+        notes.push({
+          id,
+          operation: 'upsert',
+          person_id: p.id,
+          note_text: text,
+        })
+      }
+    }
+    return { add: false, values, p, notes }
   }
   function commandInput() {
     query = $('q').value
+    if (!compareMode()) selections = ['', '', '']
     draw()
   }
   function commandMode() {
-    return /^(?:#|\/(?:add|update)|add(?: person)?\s|update\s)/i.test(
-      query.trim(),
-    )
+    return /^(?:#|\/|add(?: person)?\s|update\s)/i.test(query.trim())
   }
   function submitCommand() {
-    if (!commandMode()) {
+    if (compareMode() || !commandMode()) {
       draw()
       return
     }
@@ -253,22 +307,33 @@ export function mountDirectory({
     }
     if (/^\/add\s*$/i.test(query.trim())) return edit()
     try {
-      const { add, values, p } = parseCommand(query)
+      const { add, values, p, notes } = parseCommand(query)
       const next = { ...p, ...values }
-      let ps = add ? [...people, next] : people.map((x) => (x === p ? next : x))
-      let err = validatePeople(ps)
+      const ps = add
+        ? [...people, next]
+        : people.map((x) => (x === p ? next : x))
+      const err = validateRows(
+        [next],
+        people.filter((x) => x !== p),
+      )
       if (err) throw Error(err)
       show(
         '<h2>' +
           (add ? 'Create profile' : 'Update profile') +
           '</h2><p>' +
-          esc(displayName(next)) +
+          esc(displayName(p) + (next.sid ? ' · ' + next.sid : '')) +
           '</p><div class=fields>' +
           Object.entries(values)
             .map(
               ([k, v]) =>
                 '<div><small>' +
-                esc(fields[k] || 'Append note') +
+                esc(
+                  fields[k] ||
+                    { replaceNote: 'Replace note', deleteNote: 'Delete note' }[
+                      k
+                    ] ||
+                    'Append note',
+                ) +
                 '</small><div>' +
                 esc(v || '(clear)') +
                 '</div></div>',
@@ -280,17 +345,30 @@ export function mountDirectory({
       )
       $('confirmCommand').onclick = () => {
         query = displayName(next)
-        save(ps, links, next.id)
+        save(ps, links, next.id, false, notes)
       }
     } catch (e) {
       $('commandStatus').textContent = e.message
     }
   }
   const tableKeys = [...Object.keys(fields), 'newNote']
+  // Only page the DOM. Validation, paste and the save transaction use the whole draft.
+  const pageSize = 50
+  let offset = 0
+  let rowErrors = ''
+  const pageStart = (row) => Math.floor(row / pageSize) * pageSize
+  function pager(count) {
+    offset = Math.min(offset, pageStart(Math.max(0, count - 1)))
+    if (count <= pageSize) return ''
+    return `<div class="row table-pages">
+      <button data-action="previousPage" ${offset === 0 ? 'disabled' : ''}>Previous</button>
+      <span>${offset + 1}–${Math.min(count, offset + pageSize)} of ${count}</span>
+      <button data-action="nextPage" ${offset + pageSize >= count ? 'disabled' : ''}>Next</button>
+    </div>`
+  }
   function enterTableEdit() {
-    draft = people.map((p) => ({ ...p }))
-    query = ''
-    filters = {}
+    rowErrors = ''
+    draft = match().map((p) => ({ ...p }))
     home()
   }
   function leaveTableEdit() {
@@ -299,29 +377,34 @@ export function mountDirectory({
     home()
   }
   function appendRow() {
+    offset = pageStart(draft.length)
     draft.push({ id: newId(), name: '' })
     draw()
     document.querySelector('.editgrid tbody tr:last-child input')?.focus()
   }
   function saveTable() {
-    let ps = draft
-      .filter(
-        (p) =>
-          people.some((base) => base.id === p.id) ||
-          tableKeys.some((k) => String(p[k] || '').trim()),
-      )
-      .map((p) => ({
-        ...p,
-        ...Object.fromEntries(
-          tableKeys.map((k) => [k, String(p[k] || '').trim()]),
-        ),
-      }))
-    const err = validatePeople(ps)
-    if (err) return alert(err)
-    save(ps, links, null, true)
+    const trimmed = draft.map((p) => ({
+      ...p,
+      ...Object.fromEntries(tableKeys.map((k) => [k, (p[k] || '').trim()])),
+    }))
+    // Keep filtered-out people in the diff baseline and check their IDs too.
+    const editing = new Set(trimmed.map((p) => p.id))
+    const untouched = people.filter((p) => !editing.has(p.id))
+    rowErrors = validateRows(trimmed, untouched)
+    $('rowErrors').textContent = rowErrors
+    if (rowErrors) return
+    const existing = new Set(people.map((p) => p.id))
+    const ps = trimmed.filter(
+      (p) => existing.has(p.id) || tableKeys.some((k) => p[k]),
+    )
+    save([...untouched, ...ps], links, null, true)
   }
   function tableEditor() {
     return (
+      '<div id=rowErrors aria-live=polite>' +
+      esc(rowErrors) +
+      '</div>' +
+      pager(draft.length) +
       '<div class=row><span class=grow>' +
       draft.length +
       ' rows · edits are staged until saved</span><button data-action="appendRow">＋ Row</button><button data-action="leaveTableEdit">Cancel</button><button class=primary data-action="saveTable">Save changes</button></div><div class="scroll editgrid"><table><thead><tr><th>#</th>' +
@@ -330,18 +413,23 @@ export function mountDirectory({
         .join('') +
       '</tr></thead><tbody>' +
       draft
+        .slice(offset, offset + pageSize)
         .map(
-          (p, i) =>
+          (p, index) =>
             '<tr><td>' +
-            (i + 1) +
+            (offset + index + 1) +
             '</td>' +
             tableKeys
               .map(
                 (k, j) =>
                   '<td><input aria-label="' +
-                  esc((fields[k] || 'Append note') + ' row ' + (i + 1)) +
+                  esc(
+                    (fields[k] || 'Append note') +
+                      ' row ' +
+                      (offset + index + 1),
+                  ) +
                   '" data-r="' +
-                  i +
+                  (offset + index) +
                   '" data-c="' +
                   j +
                   '" value="' +
@@ -365,15 +453,17 @@ export function mountDirectory({
       let el = e.target
       if (el.dataset.r === undefined) return
       let txt = e.clipboardData.getData('text/plain')
-      if (!/[\t\n]/.test(txt)) return
+      if (!/[\t\r\n]/.test(txt)) return
       e.preventDefault()
       let r = Number(el.dataset.r),
         c = Number(el.dataset.c),
-        rows = txt
-          .replace(/\r\n?/g, '\n')
-          .replace(/\n$/, '')
-          .split('\n')
-          .map((x) => x.split('\t'))
+        rows
+      try {
+        rows = clipboardRows(txt)
+      } catch (error) {
+        $('rowErrors').textContent = error.message
+        return
+      }
       if (rows.some((row) => row.length > tableKeys.length - c))
         return alert('Pasted cells exceed the available columns.')
       rows.forEach((row, i) => {
@@ -401,6 +491,10 @@ export function mountDirectory({
           c = tableKeys.length - 1
           r--
         }
+      }
+      if (r >= 0 && r < draft.length && pageStart(r) !== offset) {
+        offset = pageStart(r)
+        draw()
       }
       let next = root.querySelector('[data-r="' + r + '"][data-c="' + c + '"]')
       if (next) {
@@ -446,7 +540,7 @@ export function mountDirectory({
               ? '<div class=filter-toolbar><input class=search id=q aria-label="Filter people" value="' +
                 esc(query) +
                 '" placeholder="Filter people…" data-input="query"><details id=filterMenu><summary>Filters <span id=filterCount></span> ▾</summary><div class=filter-panel>' +
-                ['country', 'year', 'gender', 'major', 'group', 'room']
+                ['country', 'year', 'gender', 'major', 'track', 'group', 'room']
                   .map(
                     (k) =>
                       '<label>' +
@@ -481,10 +575,12 @@ export function mountDirectory({
     draw()
   }
   function setView(v) {
+    selections = ['', '', '']
     if (draft && !confirm('Discard unsaved table changes?')) return
     draft = null
     flush()
     view = v
+    offset = 0
     filters = {}
     query = ''
     focusId = ''
@@ -552,31 +648,18 @@ export function mountDirectory({
         m === t || m.slice(0, 3) === t || (t === 'sept' && m === 'september'),
     )
     if (n >= 0) return n
-    if (t.length < 4) return -1
+    if (t.length < 4 || t.length > 10) return -1
     let close = months
       .map((m, i) => [i, editDistance(t, m)])
       .filter((x) => x[1] <= 1)
     return close.length === 1 ? close[0][0] : -1
-  }
-  function identity(t) {
-    const k = words(t)
-    if (!k) return []
-    let exact = people.filter((p) =>
-      [p.name, p.cn, p.sid].some((v) => words(v) === k),
-    )
-    if (exact.length) return exact
-    return people.filter((p) =>
-      [p.name, p.cn, p.sid].some(
-        (v) => words(v).startsWith(k) || tokens(v).includes(k),
-      ),
-    )
   }
   function relationFilter(q) {
     const rel = q.match(
       /\b(roommates?|friends?|connected|dating|classmates?|partners?)\s+(?:(?:of|with|to|is)\s+)?(.+)/i,
     )
     if (!rel) return null
-    let t = identity(rel[2].trim().replace(/[?？]+$/, ''))
+    const t = exactPeople(people, rel[2].trim().replace(/[?？]+$/, ''))
     if (t.length !== 1) return { test: () => false }
     let id = t[0],
       kind = rel[1].toLowerCase(),
@@ -605,17 +688,60 @@ export function mountDirectory({
     }
   }
   function makeSearch(raw) {
-    const q = words(raw)
-    if (!q) return { test: () => true, terms: [] }
-    const exact = people.filter((p) =>
-      [p.name, p.cn, p.sid].some((v) => words(v) === q),
-    )
+    if (!raw.trim()) return { test: () => true, terms: [] }
+    const exact = exactPeople(people, raw)
     if (exact.length)
       return { test: (p) => exact.includes(p), terms: [raw.trim()] }
+    if (!words(raw)) return { test: () => false, terms: [] }
     const relation = relationFilter(raw.trim())
     if (relation) return { ...relation, terms: [raw.trim()] }
-    if (/\bmissing birthdays?\b/.test(q))
-      return { test: (p) => !p.birthday, terms: ['Missing birthdays'] }
+    const criteria = [],
+      terms = []
+    // Consume labelled values before token matching so numbers cannot cross fields.
+    const rest = raw
+      .replace(/\broom number\s+/gi, 'room ')
+      .replace(/\bbirthday (?:in|on)\s+/gi, 'birthday ')
+      .replace(/\bmissing birthdays?\b/gi, () => {
+        criteria.push((p) => !p.birthday)
+        terms.push('Missing birthdays')
+        return ' '
+      })
+      .replace(
+        /\b(student id|school year|room|birthday|year|id|class|country|major|track|name|gender)(?:\s*:\s*|\s+)("([^"]+)"|[^\s,]+)/gi,
+        (full, label, value, quoted) => {
+          const key = aliases[norm(label)],
+            term = quoted ?? value
+          if (
+            !full.includes(':') &&
+            !['room', 'year', 'sid', 'group', 'birthday'].includes(key)
+          )
+            return full
+          const month = key === 'birthday' ? monthIndex(norm(term)) : -1
+          criteria.push((p) => {
+            if (key === 'sid') return p.sid === term
+            if (key === 'room' && /^\d+$/.test(term))
+              return tokens(p.room).includes(term)
+            if (month >= 0)
+              return Number(p.birthday.split('-')[0]) === month + 1
+            if (key === 'name')
+              return [p.name, p.cn].some((v) => norm(v) === norm(term))
+            if (['major', 'track', 'gender'].includes(key)) {
+              const groups = key === 'gender' ? genderGroups : majorGroups
+              if (
+                groups.some(
+                  (group) =>
+                    group.includes(words(term)) &&
+                    group.includes(words(p[key])),
+                )
+              )
+                return true
+            }
+            return norm(p[key]) === norm(term)
+          })
+          terms.push(full)
+          return ' '
+        },
+      )
     const dict = new Map()
     function register(key, persons) {
       if (!key || fillers.has(key)) return
@@ -623,20 +749,23 @@ export function mountDirectory({
       for (const p of persons) dict.get(key).add(p.id)
     }
     for (const p of people) {
-      for (const k of [...Object.keys(fields), 'notes']) {
+      for (const k of [
+        'name',
+        'cn',
+        'country',
+        'year',
+        'gender',
+        'room',
+        'major',
+        'group',
+        'track',
+        'domestic',
+      ]) {
         const value = words(p[k])
         if (!value) continue
-        if (k === 'birthday') continue
-        // Full phrases and individual tokens. Long notes only contribute tokens.
-        if (k !== 'notes' && value.split(' ').length <= 8) register(value, [p])
+        if (value.split(' ').length <= 8) register(value, [p])
         for (const word of tokens(value)) register(word, [p])
       }
-      for (const group of majorGroups)
-        if (group.includes(words(p.major)) || group.includes(words(p.track)))
-          for (const alias of group) register(alias, [p])
-      for (const group of genderGroups)
-        if (group.includes(words(p.gender)))
-          for (const alias of group) register(alias, [p])
     }
     // Known categories must filter even if nobody currently matches.
     for (const group of majorGroups) {
@@ -662,10 +791,21 @@ export function mountDirectory({
       )
       for (const alias of group) dict.set(alias, ids)
     }
-    const ts = tokens(q),
-      criteria = [],
-      terms = []
-    for (let i = 0; i < ts.length; ) {
+    const byStudentId = new Map(
+      people.filter((p) => p.sid).map((p) => [p.sid, p]),
+    )
+    // Resolve whole ID strings before word normalization strips punctuation or case.
+    const ts = tokens(
+      rest.replace(/[^\s,]+/g, (part) => {
+        const match = byStudentId.get(part)
+        if (!match) return part
+        criteria.push((p) => p === match)
+        terms.push(part)
+        return ' '
+      }),
+    )
+    const schoolYears = new Set(people.map((p) => p.year))
+    for (let i = 0; i < ts.length;) {
       const t = ts[i]
       if (fillers.has(t)) {
         i++
@@ -684,6 +824,16 @@ export function mountDirectory({
         }
       }
       if (found) continue
+      if (/^\d+$/.test(t)) {
+        criteria.push((p) =>
+          t.length === 4 && schoolYears.has(t)
+            ? p.year === t
+            : tokens(p.room).includes(t) || p.group === t,
+        )
+        terms.push(t)
+        i++
+        continue
+      }
       const m = monthIndex(t)
       if (m >= 0) {
         criteria.push((p) => Number(p.birthday?.split('-')[0]) === m + 1)
@@ -715,8 +865,8 @@ export function mountDirectory({
       terms,
     }
   }
-  function match() {
-    const search = makeSearch(query)
+  const collator = new Intl.Collator(undefined, { numeric: true })
+  function match(search = makeSearch(query)) {
     return people
       .filter(
         (p) =>
@@ -728,40 +878,69 @@ export function mountDirectory({
           ? Number(!!b[order])
           : !b[order]
             ? -1
-            : direction *
-              a[order].localeCompare(b[order], undefined, { numeric: true }),
+            : direction * collator.compare(a[order], b[order]),
       )
   }
   function compareMode() {
     return /^\/?compare(?:\s|$)/i.test(query.trim())
   }
+  let selections = ['', '', '']
   function compareResults() {
     const raw = query.trim().replace(/^\/?compare\s*/i, '')
-    if (!raw)
-      return '<p class=empty-hint>Compare two or three people by name or student ID, e.g. compare Mina Park, Leo Silva.</p>'
+    if (!raw) {
+      const controls = selections
+        .map(
+          (id, i) =>
+            '<label>Person ' +
+            (i + 1) +
+            (i === 2 ? ' (optional)' : '') +
+            '<select data-change="compare" data-index="' +
+            i +
+            '"><option value="">Choose a person</option>' +
+            choose(id) +
+            '</select></label>',
+        )
+        .join('')
+      const selected = selections.filter(Boolean).map(person)
+      return (
+        '<div class=compare-picker>' +
+        controls +
+        '</div>' +
+        (selected.some((p) => !p)
+          ? '<p>Selection unavailable. Choose again.</p>'
+          : selected.length < 2
+            ? '<p class=empty-hint>Choose two or three profiles, or type compare followed by names or student IDs separated by commas.</p>'
+            : comparison(selected))
+      )
+    }
+    if (/[,;&＆]\s*(?:[,;&＆]|$)|^[,;&＆]/.test(raw))
+      return '<p class=empty-hint>Enter a person for each selection.</p>'
     let parts = raw
       .split(/\s*(?:,|;|＆|&)\s*|\s+(?:and|vs\.?|versus|with)\s+/i)
       .filter(Boolean)
     if (parts.length === 1) {
-      // Also accept two or three full names with spaces between them.
-      let remain = words(parts[0]),
-        found = []
-      const names = people
-        .flatMap((p) => [p.name, p.cn, p.sid].filter(Boolean))
-        .sort((a, b) => words(b).length - words(a).length)
-      while (remain) {
-        let n = names.find(
-          (x) => remain === words(x) || remain.startsWith(words(x) + ' '),
-        )
-        if (!n) break
-        found.push(n)
-        remain = remain.slice(words(n).length).trim()
+      // Only accept space-separated names if the segmentation is unique.
+      const paths = []
+      const names = new Set(
+        people.flatMap((p) => [p.name, p.cn, p.sid]).filter(Boolean),
+      )
+      function splitNames(rest, path) {
+        if (paths.length > 1 || path.length > 3) return
+        if (!rest) {
+          paths.push(path)
+          return
+        }
+        for (const name of names) {
+          if (rest === name || rest.startsWith(name + ' '))
+            splitNames(rest.slice(name.length).trim(), [...path, name])
+        }
       }
-      if (!remain && found.length > 1) parts = found
+      splitNames(parts[0], [])
+      if (paths.length === 1) parts = paths[0]
     }
     if (parts.length < 2 || parts.length > 3)
       return '<p class=empty-hint>Enter two or three names separated by commas or “and”.</p>'
-    let matches = parts.map(identity)
+    let matches = parts.map((part) => exactPeople(people, part))
     if (matches.some((x) => x.length !== 1))
       return (
         '<p class=empty-hint>' +
@@ -773,13 +952,15 @@ export function mountDirectory({
         ) +
         ' — use a unique full name or student ID.</p>'
       )
-    let ps = matches.map((x) => x[0])
+    return comparison(matches.map((x) => x[0]))
+  }
+  function comparison(ps) {
     if (new Set(ps.map((p) => p.id)).size !== ps.length)
       return '<p class=empty-hint>Choose different people.</p>'
     return (
       '<div class=results-head><span>' +
       ps.length +
-      ' profiles compared</span></div><div class=compare-scroll><div class=compare-grid style="--columns:' +
+      ' profiles compared · Differences highlighted</span></div><div class=compare-scroll><div class=compare-grid style="--columns:' +
       ps.length +
       '">' +
       ps
@@ -796,7 +977,16 @@ export function mountDirectory({
               .filter(([k]) => k !== 'name')
               .map(
                 ([k, label]) =>
-                  '<div class=compare-field><small>' +
+                  '<div class="compare-field' +
+                  (p[k] &&
+                  new Set(
+                    ps
+                      .map((x) => (k === 'sid' ? x[k] : norm(x[k])))
+                      .filter(Boolean),
+                  ).size > 1
+                    ? ' differs'
+                    : '') +
+                  '"><small>' +
                   esc(label) +
                   '</small><div>' +
                   esc(p[k] || '—') +
@@ -822,7 +1012,13 @@ export function mountDirectory({
   }
   function draw() {
     networkStop()
-    const list = match(),
+    const search =
+      view === 'Network' ||
+      draft ||
+      (view === 'Cards' && (commandMode() || compareMode() || !query.trim()))
+        ? null
+        : makeSearch(query)
+    const list = search ? match(search) : [],
       keys = Object.keys(fields),
       root = $('results')
     if (!root) return
@@ -839,6 +1035,11 @@ export function mountDirectory({
       if (commandMode()) {
         root.innerHTML =
           '<div class=card-detail><p>Press Enter or ↑ to review changes.</p><small>/add #name: Alex #room: 234<br>/update Alex #room: 235 #notes: Likes chess<br>#Alex #room: 235</small><p id=commandStatus role=alert></p></div>'
+        return
+      }
+      if (!search.terms.length) {
+        root.innerHTML =
+          '<p class=empty-hint>No recognized criteria. Try room 253, Japan 2026 or birthday November.</p>'
         return
       }
       const q = norm(query),
@@ -929,7 +1130,9 @@ export function mountDirectory({
         list.length +
         ' of ' +
         people.length +
-        ' people</span><span>Click a column to sort · select a row to open</span></div><div class=scroll><table><tr>' +
+        ' people</span><span>Click a column to sort · select a row to open</span></div>' +
+        pager(list.length) +
+        '<div class=scroll><table><tr>' +
         keys
           .map(
             (k) =>
@@ -943,6 +1146,7 @@ export function mountDirectory({
           .join('') +
         '</tr>' +
         list
+          .slice(offset, offset + pageSize)
           .map(
             (p) =>
               '<tr data-action="profile" data-id="' +
@@ -984,7 +1188,21 @@ export function mountDirectory({
           '<article class=directory-note><p>' +
           esc(n.note_text) +
           '</p><small>' +
-          new Date(n.updated_at).toLocaleDateString() +
+          esc(
+            n.author_id === userId
+              ? 'You'
+              : n.author_id
+                ? 'Member ' + n.author_id.slice(0, 8)
+                : 'Unknown author',
+          ) +
+          ' · ' +
+          new Date(n.created_at).toLocaleString() +
+          (n.updated_at !== n.created_at
+            ? ' · Edited ' + new Date(n.updated_at).toLocaleString()
+            : '') +
+          (change
+            ? '<details><summary>Note ID</summary>' + esc(n.id) + '</details>'
+            : '') +
           '</small>' +
           (change
             ? ' <button data-action=editNote data-id="' +
@@ -1069,7 +1287,12 @@ export function mountDirectory({
     $('noteForm').onsubmit = (event) => {
       event.preventDefault()
       const text = new FormData(event.target).get('note').trim()
-      if (!text) return
+      if (!text) {
+        event.target.elements.note.value = ''
+        event.target.reportValidity()
+        event.target.elements.note.focus()
+        return
+      }
       void save(people, links, personId, false, [
         {
           id: existing?.id || newId(),
@@ -1112,12 +1335,74 @@ export function mountDirectory({
               '></label>',
           )
           .join('') +
-        '</div><label>Photo<input type=file id=pic accept="image/png,image/jpeg,image/webp"></label><input type=checkbox id=remove> Remove photo<hr><button class=primary>Save profile</button> ' +
+        '</div><div id=preview>' +
+        avatar(p) +
+        '</div><p id=editorStatus role=status></p><label>Photo<input type=file id=pic accept="image/png,image/jpeg,image/webp"></label><input type=checkbox id=remove aria-label="Remove photo"> Remove photo<hr><button class=primary>Save profile</button> ' +
         (administrator && id
           ? '<button type=button id=del>Delete person</button>'
           : '') +
         '</form>',
     )
+    const editor = $('editor'),
+      pic = $('pic'),
+      remove = $('remove'),
+      status = $('editorStatus'),
+      submit = editor.querySelector('button.primary')
+    let resized
+    remove.onchange = () => {
+      submit.disabled = false
+      status.textContent = ''
+      if (remove.checked) {
+        pic.value = ''
+        resized = null
+        $('preview').replaceChildren()
+      } else $('preview').innerHTML = avatar(p)
+    }
+    pic.onchange = async () => {
+      const file = pic.files[0]
+      remove.checked = false
+      resized = null
+      $('preview').innerHTML = avatar(p)
+      status.textContent = ''
+      submit.disabled = !!file
+      if (!file) return
+      status.textContent = 'Preparing photo…'
+      try {
+        if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type))
+          throw Error()
+        const img = await createImageBitmap(file)
+        const canvas = document.createElement('canvas'),
+          size = Math.min(img.width, img.height)
+        canvas.width = canvas.height = 200
+        canvas.className = 'avatar'
+        canvas
+          .getContext('2d')
+          .drawImage(
+            img,
+            (img.width - size) / 2,
+            (img.height - size) / 2,
+            size,
+            size,
+            0,
+            0,
+            200,
+            200,
+          )
+        img.close()
+        const blob = await new Promise((resolve) =>
+          canvas.toBlob(resolve, 'image/jpeg', 0.85),
+        )
+        if (!blob) throw Error()
+        if (!editor.isConnected || file !== pic.files[0]) return
+        resized = blob
+        submit.disabled = false
+        $('preview').replaceChildren(canvas)
+        status.textContent = 'Photo ready · 200 × 200'
+      } catch {
+        if (file === pic.files[0])
+          status.textContent = 'Choose a valid JPEG, PNG or WebP photo.'
+      }
+    }
     if ($('del'))
       $('del').onclick = () => {
         if (confirm('Delete this person, notes and connections?'))
@@ -1134,43 +1419,35 @@ export function mountDirectory({
         id: id || crypto.randomUUID(),
       }
       for (let k in fields) x[k] = x[k].trim()
-      if (x.sid && people.some((y) => y !== p && y.sid === x.sid))
-        return alert('Enter a unique student ID if known.')
-      if (x.birthday && !valid(x.birthday, x.birthYear))
-        return alert('Use a valid MM-DD birthday.')
+      const problem = validateRows([x])
+      if (
+        problem ||
+        (x.sid && people.some((y) => y !== p && y.sid === x.sid))
+      ) {
+        $('editorStatus').textContent =
+          problem || 'Enter a unique student ID if known.'
+        return
+      }
       if ($('remove').checked) x.photoKey = null
-      let f = $('pic').files[0]
-      if (f)
-        try {
-          let img = await createImageBitmap(f),
-            c = document.createElement('canvas'),
-            s = Math.min(img.width, img.height)
-          c.width = c.height = 200
-          c.getContext('2d').drawImage(
-            img,
-            (img.width - s) / 2,
-            (img.height - s) / 2,
-            s,
-            s,
-            0,
-            0,
-            200,
-            200,
-          )
-          const blob = await new Promise((resolve) =>
-            c.toBlob(resolve, 'image/jpeg', 0.8),
-          )
-          x.photoKey = await uploadPhoto(blob)
-        } catch (error) {
-          return alert(error.message || 'Choose a valid photo.')
+      if (pic.files.length) {
+        if (!resized) {
+          status.textContent = 'Wait for the preview or choose a valid photo.'
+          return
         }
-      save([...people.filter((y) => y !== p), x], links, x.id)
+        // Force a diff for photo-only edits. The server replaces this marker with a fresh key.
+        x.photoKey = 'pending'
+      }
+      status.textContent = 'Saving…'
+      await save(
+        [...people.filter((y) => y !== p), x],
+        links,
+        x.id,
+        false,
+        [],
+        resized,
+      )
+      status.textContent = ''
     }
-  }
-  function valid(b, y) {
-    let s = (y || '2000') + '-' + b,
-      d = new Date(s)
-    return !isNaN(d) && d.toISOString().slice(0, 10) === s
   }
   function edge(id, a) {
     if (people.length < 2) return alert('Add two people first.')
@@ -1525,7 +1802,11 @@ export function mountDirectory({
     }
   }
 
-  function flush() {
+  function flush(rebuild = false) {
+    if (saveRejected && !draft && !modal.open && !closed) {
+      saveRejected = false
+      report('')
+    }
     if (closed || saving || draft || (modal.open && !profileId) || !pending)
       return
     const next = pending
@@ -1533,7 +1814,7 @@ export function mountDirectory({
     const focusedProfile = profileId
     revision = next.revision
     ;({ people, links } = fromSnapshot(next))
-    if ($('results')) {
+    if ($('results') && !rebuild) {
       for (const select of app.querySelectorAll('[data-filter]')) {
         const key = select.dataset.filter
         select.innerHTML =
@@ -1555,6 +1836,7 @@ export function mountDirectory({
     id,
     tableSaved = false,
     notes = [],
+    photo,
   ) {
     if (!canEdit || saving || closed) return
     const changes = directoryChanges(
@@ -1563,15 +1845,20 @@ export function mountDirectory({
       administrator,
       notes,
     )
+    if (Object.values(changes).some((rows) => rows.length > 1000))
+      return report('Save at most 1,000 changes of each kind at once.', true)
     if (!Object.values(changes).some((rows) => rows.length)) {
       if (tableSaved) leaveTableEdit()
       if (modal.open) modal.close()
       return report('No changes to save.')
     }
+    saveRejected = false
     saving = true
+    app.inert = true
+    modal.inert = true
     report('Saving…')
     try {
-      const committed = await apply(revision, changes)
+      const committed = await apply(revision, changes, photo)
       if (closed) return
       if (!pending || BigInt(committed.revision) >= BigInt(pending.revision))
         pending = committed
@@ -1579,11 +1866,11 @@ export function mountDirectory({
       modal.close()
       profileId = ''
       saving = false
-      flush()
-      if (tableSaved || id) home()
+      flush(tableSaved || Boolean(id))
       if (id && person(id)) profile(id)
       report('Saved.')
     } catch (error) {
+      saveRejected = true
       report(error.message, true)
       if (modal.open) {
         let message = modal.querySelector('[data-save-error]')
@@ -1596,12 +1883,22 @@ export function mountDirectory({
         message.textContent = error.message
       }
     } finally {
+      app.inert = false
+      modal.inert = false
       saving = false
       flush()
     }
   }
 
   const actions = {
+    previousPage: () => {
+      offset = Math.max(0, offset - pageSize)
+      draw()
+    },
+    nextPage: () => {
+      offset += pageSize
+      draw()
+    },
     appendRow,
     leaveTableEdit,
     saveTable,
@@ -1615,10 +1912,12 @@ export function mountDirectory({
     connect: (element) => edge(null, element.dataset.id),
     close: () => modal.close(),
     clearFilters: () => {
+      offset = 0
       filters = {}
       home()
     },
     sort: (element) => {
+      offset = 0
       direction = order === element.dataset.id ? -direction : 1
       order = element.dataset.id
       draw()
@@ -1640,15 +1939,19 @@ export function mountDirectory({
   const input = (event) => {
     if (event.target.dataset.input === 'command') commandInput()
     if (event.target.dataset.input === 'query') {
+      offset = 0
       query = event.target.value
       draw()
     }
   }
   const change = (event) => {
     const element = event.target
-    if (element.dataset.change === 'filter')
+    if (element.dataset.change === 'compare')
+      selections[Number(element.dataset.index)] = element.value
+    else if (element.dataset.change === 'filter') {
+      offset = 0
       filters[element.dataset.filter] = element.value
-    else if (element.dataset.change === 'focus') focusId = element.value
+    } else if (element.dataset.change === 'focus') focusId = element.value
     else return
     draw()
   }
@@ -1670,7 +1973,8 @@ export function mountDirectory({
       )
         return
       pending = next
-      if (!saving && (draft || (modal.open && !profileId)))
+      // A reload triggered by a failed write can arrive after the conflict message.
+      if (!saving && !saveRejected && (draft || (modal.open && !profileId)))
         report('Updates are waiting. Finish or cancel this edit to see them.')
       flush()
     },

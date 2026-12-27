@@ -17,8 +17,17 @@ async function login(page, email) {
   await page.goto('/')
   await page.getByRole('textbox', { name: 'Email' }).fill(email)
   await page.getByLabel('Password', { exact: true }).fill(password)
+  const loginRequest = page.waitForResponse(response =>
+    response.url().endsWith('/api/session') && response.request().postDataJSON()?.action === 'login',
+  )
+  const accessRequest = page.waitForResponse(response => response.url().endsWith('/rpc/circle_access'))
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'Cards', exact: true })).toBeVisible()
+  const response = await loginRequest
+  expect(response.status(), response.ok() ? undefined : (await response.json()).error).toBe(200)
+  const access = await accessRequest
+  expect(access.status(), access.ok() ? undefined : (await access.json()).message).toBe(200)
+  expect(await access.json()).toMatchObject({ unlocked: true })
+  await expect(page.getByRole('button', { name: 'Cards', exact: true })).toBeVisible({ timeout: 15000 })
   await expect(page.getByText('Live', { exact: true })).toBeVisible({ timeout: 15000 })
 }
 
@@ -59,7 +68,21 @@ test('two browsers share edits and prevent a stale table draft from overwriting 
     await left.getByRole('button', { name: 'Open full profile' }).click()
     await left.getByRole('button', { name: 'Edit profile' }).click()
     await left.getByRole('textbox', { name: 'Room (include building)' }).fill('A-255')
+    const sourceImage = await left.evaluate(() => {
+      const canvas = document.createElement('canvas')
+      canvas.width = canvas.height = 16
+      const context = canvas.getContext('2d')
+      context.fillStyle = '#339988'
+      context.fillRect(0, 0, 16, 16)
+      return canvas.toDataURL('image/png').split(',')[1]
+    })
+    await left.getByLabel('Photo', { exact: true }).setInputFiles({
+      name: 'fictional.png', mimeType: 'image/png', buffer: Buffer.from(sourceImage, 'base64'),
+    })
     await left.getByRole('button', { name: 'Save profile' }).click()
+    const privatePhoto = left.getByRole('dialog').locator('img[src^="blob:"]')
+    await expect(privatePhoto).toBeVisible()
+    await expect.poll(() => privatePhoto.evaluate(image => image.naturalWidth)).toBe(200)
 
     await expect(right.getByText('Updates are waiting.', { exact: false })).toBeVisible()
     await right.getByRole('button', { name: 'Save changes' }).click()
@@ -81,6 +104,7 @@ test('two browsers share edits and prevent a stale table draft from overwriting 
     await readSearch.fill(name)
     await readOnly.getByRole('button', { name: 'Open full profile' }).click()
     await expect(readOnly.getByText('Fictional note for the browser test')).toBeVisible()
+    await expect(readOnly.getByRole('dialog').locator('img[src^="blob:"]')).toBeVisible()
     await expect(readOnly.getByRole('button', { name: 'Edit profile' })).toHaveCount(0)
     await expect(readOnly.getByRole('button', { name: otherName, exact: true })).toBeVisible()
     await readOnly.getByRole('dialog').getByRole('button', { name: 'Close' }).click()
@@ -92,7 +116,9 @@ test('two browsers share edits and prevent a stale table draft from overwriting 
     await expect(readOnly.getByRole('heading', { name: 'Sign in to Circle' })).toBeVisible()
   } finally {
     await Promise.all(contexts.map(context => context.close()))
-    await db.query('delete from public.people where english_name in ($1,$2)', [name, otherName])
+    const removed = await db.query('delete from public.people where english_name in ($1,$2) returning photo_key', [name, otherName])
+    const photos = removed.rows.flatMap(row => row.photo_key ? [row.photo_key] : [])
+    if (photos.length) await admin.storage.from('circle-photos').remove(photos)
     await db.end()
     for (const account of [editor, second, viewer]) await admin.auth.admin.deleteUser(account.id)
   }

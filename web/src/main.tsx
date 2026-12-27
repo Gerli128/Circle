@@ -124,7 +124,10 @@ function Directory({ role, userId, checkAccess }: { role: Role; userId: string; 
       },
       async uploadPhoto(blob: Blob) {
         const key = `${userId}/${crypto.randomUUID()}.jpg`
-        const { error } = await supabase.storage.from('circle-photos').upload(key, blob, { contentType: 'image/jpeg', upsert: false })
+        const bytes = await blob.arrayBuffer()
+        const { error } = await supabase.storage.from('circle-photos').upload(key, bytes, {
+          contentType: 'image/jpeg', upsert: false,
+        })
         if (error) throw new Error('The photo could not be uploaded.')
         return key
       },

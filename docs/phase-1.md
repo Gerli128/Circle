@@ -88,12 +88,12 @@ Provision accounts through Supabase Auth with self-registration disabled. An acc
 | `CIRCLE_BACKUP_AGE_IDENTITY_FILE` | Offline administrator recovery environment only |
 | `CIRCLE_RESTORE_DATABASE_URL`, `CIRCLE_SUPABASE_RESTORE_URL`, `CIRCLE_SUPABASE_RESTORE_ADMIN_KEY` | Private connection details for a fresh recovery project |
 
-Apply the migrations to an isolated Supabase project. Disable public email, anonymous, and phone signup in hosted Auth. Set JWT expiry to 300 seconds, minimum password length to 12, and enable refresh token rotation. Set the Auth site URL and redirect allowlist to the exact approved application origin. Provision accounts individually with confirmed email addresses and securely shared initial credentials. Apply Vercel project access controls before bringing any users or data into a hosted environment. The included Vercel CSP allows the standard Supabase project domain. If you use a custom Supabase host, update its HTTP and WebSocket origins in the CSP.
+Apply the migrations to an isolated Supabase project. Enable the email provider and disable public registration globally. Disable anonymous and phone sign-in. Set JWT expiry to 300 seconds, minimum password length to 12, and enable refresh token rotation. Set the Auth site URL and redirect allowlist to the exact approved application origin. Provision accounts individually with confirmed email addresses and securely shared initial credentials. Apply Vercel project access controls before bringing any users or data into a hosted environment. The included Vercel CSP allows the standard Supabase project domain. If you use a custom Supabase host, update its HTTP and WebSocket origins in the CSP.
 
 ## Verification
 
 - The production build and all four unit tests passed. The production dependency audit reported zero known vulnerabilities.
-- The Chromium test passed with two editors and a viewer. It exercised approved sign-in, live profile and note creation, relationships, stale table editing, viewer restrictions, refresh, and logout.
+- The Chromium test passed with two editors and a viewer. It exercised approved sign-in, live profile and note creation, private photo uploads and rendering, relationships, stale table editing, viewer restrictions, refresh, and logout.
 - All six integration tests passed against local PostgreSQL 17, Supabase Auth, PostgREST, Supabase Realtime, and Supabase Storage. They included restoring an encrypted backup into a fresh database with its own Auth and Storage services and signing in with a restored account. Retention and ciphertext verification ran against a local rclone alias. The standard Supabase CLI image exceeded the Cloud Docker disk quota, so the local services were run separately.
 - The demo migration correctly created 12 profiles, 15 relationships, and one note, preserved source IDs and rows, rejected duplicates, and rolled back the imported batch.
 

@@ -3,7 +3,7 @@ name: Circle Phase 1 tests
 on:
   pull_request:
   push:
-    branches: [main, phase-1-secure-foundation]
+    branches: [main]
 
 permissions:
   contents: read

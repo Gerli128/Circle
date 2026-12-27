@@ -13,7 +13,7 @@ function setOptions(select, first, entries, selected) {
 function mapPanel(view, suggested, map, canvas, open, state) {
   const { people, links, memberships, direct } = view
   const width = map.clientWidth || 320
-  const columns = Math.max(2, Math.floor(width / 146))
+  const maxColumns = Math.max(2, Math.floor(width / 146))
   const zones = new Map()
   for (const person of people) {
     const cluster = memberships.get(person.id)
@@ -28,7 +28,10 @@ function mapPanel(view, suggested, map, canvas, open, state) {
   let y = 10
   for (const [zone, people] of zones) {
     const color = Number.isInteger(zone) ? groupColors[zone % groupColors.length] : '#8292a4'
-    const height = 53 + 48 * Math.ceil(people.length / columns)
+    const columns = Math.min(maxColumns, Math.max(1, Math.ceil(Math.sqrt(people.length * 1.3))))
+    const rowHeight = width < 520 ? 55 : 68
+    const spacing = Math.min(200, (width - 22) / columns)
+    const height = 49 + rowHeight * Math.ceil(people.length / columns)
     const region = document.createElement('section')
     region.className = 'network-zone'
     region.style.setProperty('--zone-color', color)
@@ -39,23 +42,28 @@ function mapPanel(view, suggested, map, canvas, open, state) {
     region.append(title)
     people.forEach((person, index) => {
       const button = document.createElement('button')
-      const x = (index % columns + 0.5) * (width - 20) / columns
-      const row = 50 + 48 * Math.floor(index / columns)
+      const rowIndex = Math.floor(index / columns)
+      const inRow = Math.min(columns, people.length - rowIndex * columns)
+      const x = (width - 22) / 2 + (index % columns - (inRow - 1) / 2) * spacing
+      const row = 55 + rowHeight * rowIndex
       button.textContent = displayName(person)
       button.title = [displayName(person), person.sid].filter(Boolean).join(' · ')
+      button.dataset.person = person.id
       button.style.left = x + 'px'
       button.style.top = row + 'px'
       button.style.zIndex = '2'
       button.classList.toggle('network-selected', person.id === state.selected)
       button.classList.toggle('network-match', state.matches.has(person.id))
       button.onclick = () => open(person.id)
-      positions.set(person.id, [x + 10, y + row])
+      positions.set(person.id, [x + 11, y + row + 1])
       region.append(button)
     })
     layout.append(region)
     y += height + 12
   }
+  const focused = document.activeElement?.dataset.person
   map.querySelector('.network-zones').replaceChildren(layout)
+  if (focused) [...map.querySelectorAll('button')].find(button => button.dataset.person === focused)?.focus({ preventScroll: true })
   const scale = Math.min(2, devicePixelRatio)
   canvas.width = width * scale
   canvas.height = Math.max(185, y) * scale
@@ -73,7 +81,7 @@ function mapPanel(view, suggested, map, canvas, open, state) {
     context.strokeStyle = link.crossing ? '#f1bb72' : palette[link.type] ?? '#63d7be'
     context.globalAlpha = link.crossing ? 0.95 : 0.48
     context.lineWidth = link.derived ? 1 : 0.6 + +link.level * 0.48
-    context.setLineDash(link.derived || link.crossing ? [5, 4] : [])
+    context.setLineDash(link.derived ? [5, 4] : [])
     context.stroke()
   }
 }
@@ -122,7 +130,7 @@ export function mountNetwork(root, initial, canEdit, open, connect, editGroup, i
     </div>
     <div class="legend"><span><i style="background:#63d7be"></i>Recorded connection · thickness shows closeness</span>
       <span><i style="background:#f1bb72"></i>Connections between groups</span>
-      <span>Dashed lines also show profile-derived links</span></div>
+      <span>Dashed lines show profile-derived links</span></div>
     <p id="graphHint" class="network-guide" hidden>Drag to rotate. Right-drag or use two fingers to pan. Scroll or pinch to zoom.</p>
   `
   const $ = selector => root.querySelector(selector)
@@ -134,8 +142,11 @@ export function mountNetwork(root, initial, canEdit, open, connect, editGroup, i
     type: '', attributes: {}, hideIsolates: false, between: false, mutual: '', labels: true, matches: new Set(),
   }
   let people = [], links = [], groups = [], suggested = [], renderer, view, threeD = false
+  let mapWidth
   const observer = new ResizeObserver(() => {
-    if (!threeD && view) mapPanel(view, suggested, map, map.querySelector('canvas'), open, state)
+    if (threeD || !view || map.clientWidth === mapWidth) return
+    mapWidth = map.clientWidth
+    mapPanel(view, suggested, map, map.querySelector('canvas'), open, state)
   })
   observer.observe(map)
 

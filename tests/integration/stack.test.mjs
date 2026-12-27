@@ -329,7 +329,7 @@ test('username sign-in uses a genuine gated session, limits attempts and expires
     assert.equal((await login('unknown-user', fixturePassword)).status, 401)
     assert.equal((await snapshot(editor.client)).error?.code, 'PT403')
     for (let i = 0; i < 4; i++) assert.equal((await login('fictional-editor','Wrong fictional password')).status, 401)
-    assert.equal((await login('fictional-editor', fixturePassword)).status, 429)
+    assert.equal((await login('fictional-editor', fixturePassword)).status, 401)
     await db.query("update circle_private.daily_login_attempts set opened_at = now() - interval '16 minutes'")
     const signedIn = await login('Fictional-Editor', fixturePassword)
     assert.equal(signedIn.result.data.user.id, editor.id)

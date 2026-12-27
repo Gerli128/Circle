@@ -1045,7 +1045,8 @@ dialog .fields {
 .network-guide { color: #aab8bc; font-size: .85rem; margin: .4rem 0 .8rem; }
 .network-mode, #groupPicker, #mutualPicker, #degree, .group-members label { display: flex; align-items: center; gap: .5rem; margin: 0; }
 .network-mode { flex-wrap: wrap; }
-#groupPicker select, #mutualPicker select { max-width: min(55vw, 18rem); }
+#groupPicker select, #mutualPicker select { width: min(48vw, 18rem); margin-top: 0; }
+.network-mode select { width: auto; min-width: 0; margin-top: 0; }
 #degree input, .group-members input { width: auto; }
 .network-map {
   position: relative;
@@ -1060,7 +1061,7 @@ dialog .fields {
 }
 .network-map > canvas { position: relative; display: block; z-index: 1; pointer-events: none; }
 .network-zones { position: absolute; inset: 0; }
-.network-zone { position: absolute; inset-inline: 10px; border: 1px solid color-mix(in srgb, var(--zone-color) 35%, #243036);
+.network-zone { position: absolute; inset-inline: 10px; margin: 0; border: 1px solid color-mix(in srgb, var(--zone-color) 35%, #243036);
   border-radius: 10px; background: color-mix(in srgb, var(--zone-color) 10%, #101719); }
 .network-zone h3 { color: var(--zone-color); font-size: .78rem; margin: 9px 11px; }
 .network-zone button {

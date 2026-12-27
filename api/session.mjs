@@ -140,7 +140,7 @@ export default async function session(req, res) {
     writeCookie(data.session.refresh_token, seconds)
     return reply(res, 200, {
       accessToken: data.session.access_token,
-      expiresAt: data.session.expires_at,
+      expiresAt: usernameMode ? Math.min(data.session.expires_at, dailyExpiresAt) : data.session.expires_at,
       userId: data.user.id,
     })
   } catch {

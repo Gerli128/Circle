@@ -14,8 +14,7 @@ export async function dailyLogin({ username, password, url, key, secret, auth })
   const admin = createClient(url, secret, options)
   const checked = await admin.rpc('circle_check_daily_login', { login_name, password })
   if (checked.error) return { status: 503, message: 'Username sign-in is unavailable.' }
-  if (checked.data?.limited) return { status: 429, message: 'Too many attempts. Try again in 15 minutes.' }
-  if (!checked.data) return { status: 401, message: rejected }
+  if (!checked.data || checked.data.limited) return { status: 401, message: rejected }
 
   const { email, user_id, access_day } = checked.data
   const link = await admin.auth.admin.generateLink({ type: 'magiclink', email })
@@ -26,8 +25,8 @@ export async function dailyLogin({ username, password, url, key, secret, auth })
   // Exchange the server-generated, one-time token directly with Supabase.
   const login = await auth.verifyOtp({ token_hash: link.data.properties.hashed_token, type: 'magiclink' })
   if (login.error?.status === 429) return { status: 429, message: 'Too many attempts. Wait and try again.' }
-  const token = login.data.session?.access_token
-  if (!token || login.data.user?.id !== user_id) return { status: 503, message: 'Username sign-in is temporarily unavailable.' }
+  const token = login.data?.session?.access_token
+  if (!token || login.data?.user?.id !== user_id) return { status: 503, message: 'Username sign-in is temporarily unavailable.' }
 
   // GoTrue supplied this token in the authenticated response. The grant matches it to auth.sessions.
   const { session_id } = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'))

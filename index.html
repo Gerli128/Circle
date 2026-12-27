@@ -1,0 +1,424 @@
+<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Circle · People</title>
+<style>
+:root{color-scheme:dark;--bg:#08090a;--panel:#111315;--panel2:#171a1d;--line:#292e32;--text:#eceeed;--muted:#92999a;--accent:#d7f5a5;--accentText:#15200e}
+*{box-sizing:border-box}html,body{margin:0;min-height:100%;background:var(--bg);color:var(--text);font:15px/1.5 Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}body{letter-spacing:-.01em}header{height:66px;border-bottom:1px solid #202427;background:#0b0d0e;display:flex;align-items:center;padding:0 clamp(18px,4vw,56px);gap:18px;position:sticky;top:0;z-index:5}header strong{font-size:19px;font-weight:650;letter-spacing:-.7px}header strong:before{content:'◉';color:var(--accent);margin-right:10px}#status{color:var(--muted);font-size:12px}#actions{margin-left:auto}main{width:min(1120px,calc(100% - 48px));margin:0 auto;padding:25px 0 80px}button,input,select,textarea{font:inherit;color:inherit;background:#15181a;border:1px solid #303639;border-radius:12px;padding:11px 14px;max-width:100%;outline:none}input:focus,select:focus,textarea:focus{border-color:#7f9a65;box-shadow:0 0 0 3px #b9df7a18}button{cursor:pointer;transition:background .16s,border-color .16s,transform .16s}button:hover{background:#22272a;border-color:#495155}button:active{transform:scale(.985)}.primary,header button{background:var(--accent);color:var(--accentText);border:0;font-weight:650}.primary:hover,header button:hover{background:#c8e995;color:#15200e}nav{display:flex;align-items:center;gap:5px;border-bottom:1px solid var(--line);padding-bottom:13px;margin-bottom:30px}nav button,.chip{background:transparent;border-color:transparent;color:#a8afb0;padding:8px 13px}nav button.active{background:#202528;color:#f1f3f2;border-color:#30383a}.grow{flex:1;min-width:0}h1{font-size:clamp(29px,4vw,42px);line-height:1.12;letter-spacing:-1.6px;font-weight:620;margin:0 0 18px}h2{font-size:22px;letter-spacing:-.6px;margin:8px 0 18px}p{line-height:1.65;color:#c0c6c5}small,label,.muted{color:var(--muted);font-size:12px}.search-wrap{max-width:760px;margin:clamp(70px,17vh,180px) auto 0;transition:margin .25s}.search-wrap.has-results{margin:45px auto 22px}.search-title{text-align:center;font-size:clamp(25px,4vw,35px);font-weight:550;letter-spacing:-1.2px;margin-bottom:24px}.searchbox{display:flex;align-items:center;gap:10px;background:#151819;border:1px solid #303638;border-radius:18px;padding:8px 9px 8px 17px;box-shadow:0 12px 45px #0005}.searchbox:focus-within{border-color:#647b51}.searchbox input{border:0;background:transparent;box-shadow:none;flex:1;min-width:0;padding:11px 2px;font-size:16px}.searchbox button{white-space:nowrap}.empty-hint{text-align:center;color:#747d7e;font-size:13px;margin-top:18px}.results-head{display:flex;align-items:center;justify-content:space-between;color:var(--muted);font-size:13px;margin:24px 0 12px}.result-list{display:flex;flex-direction:column;gap:7px;max-width:850px;margin:0 auto}.result-row{width:100%;display:flex;align-items:center;text-align:left;gap:14px;background:#111416;border:1px solid #252b2e;border-radius:14px;padding:13px 16px}.result-row:hover{background:#191e20;border-color:#495254}.result-main{flex:1;min-width:0}.result-main b{display:block;font-weight:570}.result-main small{display:block;margin-top:2px}.avatar{width:43px;height:43px;border-radius:50%;object-fit:cover;display:inline-grid;place-items:center;font-weight:650;color:#182016;flex-shrink:0}.pill{border:1px solid #333b3e;border-radius:99px;padding:4px 9px;color:#abb2b1;font-size:11px}.card-detail{max-width:850px;margin:15px auto;background:var(--panel);border:1px solid #303638;border-radius:18px;padding:22px}.card-detail .profile-top{display:flex;align-items:center;gap:15px}.card-detail .avatar{width:68px;height:68px;font-size:21px}.card-detail h2{margin:0 0 4px}.fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:17px;margin:22px 0}.fields>div{min-width:0;overflow-wrap:anywhere}.fields small{display:block;margin-bottom:4px}.fields div div{color:#e3e7e5}.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.box,.card{background:var(--panel);border:1px solid #292f32;border-radius:16px;padding:18px}.card{text-align:left;overflow-wrap:anywhere}.card b{display:block;margin:13px 0 3px}.card:hover{background:#171b1d;border-color:#58645a}.scroll{overflow:auto;border:1px solid #282f32;border-radius:14px}table{border-collapse:collapse;width:100%;white-space:nowrap}th,td{text-align:left;padding:13px 15px;border-bottom:1px solid #252b2e}th{color:#aeb6b4;background:#15191b;position:sticky;top:0}tr:hover td{background:#171b1d;cursor:pointer}dialog{width:min(650px,calc(100vw - 28px));max-height:90dvh;overflow:auto;background:#111416;color:var(--text);border:1px solid #333b3e;border-radius:20px;padding:24px;box-shadow:0 24px 100px #000b}dialog::backdrop{background:#000b;backdrop-filter:blur(5px)}label{display:block;margin:9px 0}label input,label select,textarea{width:100%;margin-top:5px}.fields label{margin:0}textarea{min-height:100px;resize:vertical}.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.legend{display:flex;flex-wrap:wrap;gap:12px;color:#aab1b1;font-size:12px;margin:12px 0}.legend span{white-space:nowrap}.network-shell{position:relative;background:radial-gradient(ellipse at 50% 48%,#1a2222 0%,#101416 42%,#0b0e10 100%);border:1px solid #252e30;border-radius:18px;overflow:hidden;height:min(72vh,720px);min-height:420px;touch-action:pan-y}.network-shell canvas{width:100%;height:100%;display:block;cursor:grab}.network-shell canvas:active{cursor:grabbing}.network-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:12px 0}.network-tools select{min-width:190px}.network-note{color:#818b8c;font-size:12px;margin:8px 2px}.warm{background:#191d1e;border:1px solid #303638;padding:15px;border-radius:13px;margin:18px 0}.warm p{font-size:12px;color:var(--muted)}hr{border:0;border-top:1px solid #2b3234;margin:18px 0}#gate{width:min(420px,calc(100% - 32px));margin:clamp(90px,18vh,170px) auto 0;text-align:center;padding:30px;background:#111416;border:1px solid #303739;border-radius:22px;box-shadow:0 20px 80px #0008}#gate .gate-mark{font-size:28px;color:var(--accent)}#gate h1{font-size:29px;margin:12px 0 7px}#gate p{color:var(--muted);font-size:13px}#gate input{width:100%;margin:16px 0 10px;padding:14px}#gate button{width:100%;padding:13px}#error{color:#f19b9b!important;min-height:20px}#actions button{padding:9px 13px;font-size:13px}section{margin:15px 0}.muted{color:var(--muted)}
+@media(max-width:850px){main{width:calc(100% - 32px)}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.fields{grid-template-columns:repeat(2,minmax(0,1fr))}.search-wrap{margin-top:clamp(70px,15vh,140px)}}
+@media(max-width:560px){header{height:58px;padding:0 15px}header strong{font-size:17px}#status{display:none}main{width:calc(100% - 28px);padding-top:17px}.search-wrap{margin-top:clamp(75px,17vh,135px)}.search-wrap.has-results{margin-top:30px}.searchbox{border-radius:15px;padding:6px 7px 6px 13px}.searchbox input{font-size:15px}.searchbox button{padding:9px 11px;font-size:13px}.result-row{padding:11px 12px;gap:11px}.avatar{width:39px;height:39px}.fields{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.card-detail{padding:16px}.network-shell{height:65vh;min-height:380px}.network-tools select{flex:1;min-width:0}#actions button{padding:8px 10px;font-size:12px}nav{margin-bottom:18px}}
+@media(max-width:360px){.searchbox{gap:5px}.searchbox button{padding:8px}.fields{grid-template-columns:1fr}}
+#actions button{background:transparent;border:1px solid #303638;color:var(--muted)}.search-wrap{margin-top:clamp(100px,27vh,280px)}.search-wrap.has-results{margin-top:36px}.result-list{max-height:52vh;overflow-y:auto}.editgrid{max-height:65vh;margin-top:14px}.editgrid td{padding:0;border:1px solid #292e32}.editgrid input{width:145px;min-width:100%;border:0;background:transparent;border-radius:0;padding:9px;outline:none}.editgrid input:focus{box-shadow:inset 0 0 0 2px #d7f5a5}.editgrid th{z-index:1}.network-shell canvas{touch-action:none}.searchbox button{border-radius:50%;width:38px;height:38px;padding:0;font-size:21px}.search{width:100%}#commandStatus{color:#f19b9b}.network-tools{max-width:100%}
+ 
+.cards-view{height:calc(100dvh - 66px);display:flex;flex-direction:column;min-height:0;padding:18px 0 max(18px,env(safe-area-inset-bottom));overflow:hidden}
+.cards-view nav{flex-shrink:0;margin-bottom:14px}
+.cards-view #results{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:0 4px 14px}
+.cards-view .search-wrap{margin:10px auto 0!important;flex-shrink:0;width:min(760px,100%);max-width:none}
+.cards-view .result-list{max-height:none;overflow:visible}
+.cards-view .card-detail{margin:16px auto}
+.filter-toolbar{display:flex;gap:9px;align-items:flex-start;position:relative;margin:12px 0}
+.filter-toolbar .search{flex:1;min-width:0}
+#filterMenu{flex-shrink:0}#filterMenu summary{list-style:none;cursor:pointer;border:1px solid #303638;background:#15181a;padding:11px 15px;border-radius:12px;white-space:nowrap}#filterMenu summary::-webkit-details-marker{display:none}
+#filterMenu[open] summary{border-color:#779362}
+#filterCount:not(:empty){background:var(--accent);color:var(--accentText);font-weight:650;padding:1px 6px;border-radius:9px}
+.filter-panel{position:absolute;right:0;top:54px;width:min(420px,100%);z-index:4;background:#15181a;border:1px solid #303638;border-radius:15px;box-shadow:0 15px 50px #0009;padding:13px;display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.filter-panel label{min-width:0;margin:0}.filter-panel button{grid-column:1/-1}
+.compare-scroll{overflow-x:auto;padding-bottom:8px}
+.compare-grid{display:grid;grid-template-columns:repeat(var(--columns),minmax(230px,1fr));gap:12px;align-items:stretch}
+.compare-card{min-width:0;border:1px solid #303638;border-radius:16px;background:var(--panel);padding:14px;overflow-wrap:anywhere}
+.compare-person{min-height:150px;text-align:center;padding:8px 0 14px;display:flex;flex-direction:column;align-items:center;gap:8px}.compare-person h2{font-size:17px;margin:0}.compare-person .avatar{width:54px;height:54px}.compare-field{padding:10px 0;border-top:1px solid var(--line);min-height:62px}.compare-field small{display:block;margin-bottom:3px}.compare-field div{white-space:pre-wrap}
+@media(max-width:560px){.cards-view{height:calc(100dvh - 58px);padding:14px 0 max(12px,env(safe-area-inset-bottom))}.compare-grid{grid-template-columns:repeat(var(--columns),minmax(155px,1fr));gap:8px}.compare-card{padding:10px}.compare-person{min-height:150px}.compare-field{font-size:13px}.compare-person button{font-size:12px;padding:7px}.filter-panel{top:50px}.filter-toolbar .search{font-size:14px}}
+@supports (grid-template-rows:subgrid){.compare-card{display:grid;grid-template-rows:subgrid;grid-row:span 16;row-gap:0}.compare-grid{row-gap:0}.compare-person{min-height:150px}}
+</style>
+<header><strong>◌ Circle</strong><span class=grow id=status></span><div id=actions></div></header>
+<main id=app></main><dialog id=modal></dialog>
+<script>
+const demo=false, demoCode=demo ? crypto.randomUUID() : null
+const $=id=>document.getElementById(id), app=$('app'), modal=$('modal')
+let people=[],links=[],rev=0,view='Cards',query='',filters={},order='name',direction=1,focusId='',scale=1
+const fields={name:'Name',cn:'Chinese name',sid:'Student ID',country:'Country',year:'School year',gender:'Gender',birthday:'Birthday',birthYear:'Birth year',room:'Room (include building)',major:'Major',group:'Class',track:'Track',domestic:'Domestic',phone:'Phone'}
+const types=['Friends','Dating','Roommates','Classmates','Family','Conflict','Acquaintances']
+const colors=['#357e6d','#d95786','#507ac4','#ad8536','#9164ba','#d84a32','#889890']
+const pastel=['#cfe6df','#ffdfc2','#e4dbfa','#dfeaa9','#cde3fa','#f8d9dd']
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+const norm=s=>String(s||'').trim().toLowerCase()
+const person=id=>people.find(p=>p.id===id)
+const edges=id=>links.filter(l=>l.a===id||l.b===id)
+const other=(l,id)=>l.a===id?l.b:l.a
+const opts=(pairs,val)=>pairs.map(([v,n])=>'<option value="'+esc(v)+'" '+(v===val?'selected':'')+'>'+esc(n)+'</option>').join('')
+const options=(arr,val)=>opts(arr.map(x=>[x,x]),val)
+const choose=val=>opts(people.map(p=>[p.id,p.name+' · '+(p.sid||p.cn||p.year||p.id.slice(0,5))]),val)
+function avatar(p){return /^data:image\/jpeg;base64,[a-z0-9+/=]+$/i.test(p.photo)?'<img class=avatar alt="" src="'+p.photo+'">':'<span class=avatar style="background:'+pastel[p.name.charCodeAt(0)%6]+'">'+esc(p.name.split(/\s+/).slice(0,2).map(n=>n[0]).join('').toUpperCase())+'</span>'}
+function sample(){
+ people=['Mina Park','Leo Silva','Aya Mori','Noah Chen','Isla Reed','Sam Lee','Iris Tan','Alex Rao','Kai Hill','Nora Kim','Theo Lim','Maya Xu'].map((name,i)=>({name,id:String(i),room:'A-'+(i>=10?253:301+Math.floor(i/2)),year:i%3?'2026':'2025',sid:'DEMO'+(120-i),country:['Korea','Brazil','Japan','China','Canada','Singapore'][i%6],birthday:(i%4===0?'02':i%4===1?'11':'08')+'-'+(12+i),major:['Electrical Engineering','Mechanical Engineering','Physics'][i%3],gender:i%2?'Male':'Female',notes:i?'':'Plays jazz piano on Fridays.'}))
+ links=['01','02','12','13','34','45','35','56','67','78','68','89','9a','ab','b9'].map(([a,b],i)=>({a:parseInt(a,16)+'',b:parseInt(b,16)+'',id:'l'+i,type:types[i%5===1?1:i%3===0?2:0],level:String(i%5+1)}))
+}
+const post=(url,data)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
+function lock(){
+ app.classList.remove('cards-view');networkStop();draft=null;view='Cards';query=focusId='';filters={};modal.close();modal.innerHTML='';people=[];links=[];$('actions').innerHTML='';$('status').textContent='Private directory'
+ app.innerHTML='<form id=gate><div class=gate-mark>◉</div><h1>Welcome to Circle</h1><p>This directory is private. Enter today’s access password to continue.</p><input type=password required autocomplete=current-password aria-label=Daily password placeholder=Daily password><button class=primary>Continue</button><p id=error role=alert></p>'+(demo?'<p>Demo password: <b>'+demoCode+'</b></p><p>Fictional data · local testing only.</p>':'<p>Access changes daily at midnight Shanghai time.</p>')+'</form>'
+ $('gate').onsubmit=async e=>{e.preventDefault();if(demo){if(e.target.elements[0].value===demoCode){load()}else{$('error').textContent='Incorrect demo password.'}return}try{let r=await post('/login',{password:e.target.elements[0].value});if(r.ok)load();else $('error').textContent=await r.text()}catch{$('error').textContent='The secure Circle server is not running. Open the hosted app URL, not this HTML file directly.'}}
+}
+async function load(){
+ if(demo){sample();try{let d=JSON.parse(localStorage.circleDemo);people=d.people;links=d.links}catch{}}
+ else{let r=await fetch('/data');if(!r.ok)return lock();let d=await r.json();rev=d.rev;({people,links}=JSON.parse(d.body))}
+ $('status').textContent=demo?'Demo mode · fictional data':'Private directory'
+ $('actions').innerHTML='<button onclick="exitApp()">Lock</button>'
+ home()
+}
+async function exitApp(){if(demo){lock()}else{lock();await post('/logout',{})}}
+async function save(ps,ls,id,tableSaved=false){
+ try{if(demo)localStorage.circleDemo=JSON.stringify({people:ps,links:ls})
+ else{let r=await post('/data',{rev,people:ps,links:ls});if(r.status===401)return lock();if(!r.ok)return alert(await r.text());rev++}
+ people=ps;links=ls;if(tableSaved)draft=null;modal.close();home();if(id)profile(id)
+ }catch{alert('Could not save. Check connection or storage.')}
+}
+const aliases={name:'name',person:'name',id:'sid','student id':'sid',sid:'sid','chinese name':'cn',cn:'cn',room:'room',country:'country',year:'year','school year':'year',gender:'gender',sex:'gender',birthday:'birthday','birth year':'birthYear',major:'major',class:'group',group:'group',track:'track',domestic:'domestic',phone:'phone',notes:'notes',note:'notes'}
+const newId=()=>crypto.randomUUID()
+let draft=null, networkStop=()=>{}
+function validatePeople(rows){
+ const ids=new Set()
+ for(const p of rows){
+  if(!p.name)return 'Every person needs a name.'
+  if(p.sid){if(ids.has(p.sid))return 'Duplicate student ID: '+p.sid;ids.add(p.sid)}
+  if(p.birthYear&&!/^\d{4}$/.test(p.birthYear))return p.name+': birth year must be YYYY.'
+  if(p.birthday&&!valid(p.birthday,p.birthYear))return p.name+': birthday must be MM-DD.'
+ }return ''
+}
+function parseCommand(input){
+ const raw=input.trim(),add=/^(?:\/add|add(?: person)?)(?=\s|$)/i.test(raw)
+ let body=raw.replace(/^(?:\/add|add(?: person)?|\/update|update)(?=\s|$)\s*/i,'')
+ // A selector without a colon is accepted: #Mina Park #room: 234.
+ let tags=[...body.matchAll(/#([^#]*?)(?=#|$)/g)],values={},target=body.split('#')[0].trim()
+ if(!tags.length)throw Error('Use /add #name: Alex #country: China or /update Alex #room: 234.')
+ for(const t of tags){
+  let chunk=t[1].trim(),ix=chunk.indexOf(':')
+  if(ix<0){if(target)throw Error('Use only one person selector.');target=chunk.replace(/^name\s+/i,'').trim();continue}
+  let k=aliases[norm(chunk.slice(0,ix)).replace(/[_-]/g,' ')],v=chunk.slice(ix+1).trim()
+  if(!k)throw Error('Unknown field: '+chunk.slice(0,ix))
+  if(Object.hasOwn(values,k))throw Error('Repeated field: '+k)
+  values[k]=v
+ }
+ if(add){
+  if(!values.name&&target)values.name=target
+  if(!values.name)throw Error('Add a name with #name: ...')
+  return {add:true,values,p:{id:newId(),name:values.name}}
+ }
+ if(!target&&values.name){target=values.name;delete values.name}
+ if(!target)throw Error('Identify the person by full name or student ID.')
+ let matches=people.filter(p=>[p.name,p.cn,p.sid].some(v=>norm(v)===norm(target)))
+ if(matches.length!==1)throw Error(matches.length?'Multiple people match. Use a unique student ID.':'Person not found. Use /add to create someone.')
+ if(!Object.keys(values).length)throw Error('Include a field to update, e.g. #room: 234.')
+ return {add:false,values,p:matches[0]}
+}
+function commandInput(){query=$('q').value;draw()}
+function commandMode(){return /^(?:#|\/(?:add|update)|add(?: person)?\s|update\s)/i.test(query.trim())}
+function submitCommand(){
+ if(!commandMode()){draw();return}
+ if(/^\/add\s*$/i.test(query.trim()))return edit()
+ try{
+  const {add,values,p}=parseCommand(query)
+  const next={...p,...values}
+  let ps=add?[...people,next]:people.map(x=>x===p?next:x)
+  let err=validatePeople(ps);if(err)throw Error(err)
+  show('<h2>'+(add?'Create profile':'Update profile')+'</h2><p>'+esc(next.name)+'</p><div class=fields>'+Object.entries(values).map(([k,v])=>'<div><small>'+esc(fields[k]||'Notes')+'</small><div>'+esc(v||'(clear)')+'</div></div>').join('')+'</div><button class=primary id=confirmCommand>Confirm '+(add?'creation':'changes')+'</button>')
+  $('confirmCommand').onclick=()=>{query=next.name;save(ps,links,next.id)}
+ }catch(e){$('commandStatus').textContent=e.message}
+}
+const tableKeys=[...Object.keys(fields),'notes']
+function enterTableEdit(){draft=people.map(p=>({...p}));query='';filters={};home()}
+function leaveTableEdit(){draft=null;home()}
+function appendRow(){draft.push({id:newId(),name:''});draw();document.querySelector('.editgrid tbody tr:last-child input')?.focus()}
+function saveTable(){
+ let ps=draft.filter(p=>tableKeys.some(k=>String(p[k]||'').trim())).map(p=>({...p,...Object.fromEntries(tableKeys.map(k=>[k,String(p[k]||'').trim()]))}))
+ // Keep existing records even if somebody clears every visible field.
+ if(people.some(p=>!ps.some(x=>x.id===p.id)))return alert('Existing rows cannot be erased entirely. Use the profile deletion action.')
+ const err=validatePeople(ps);if(err)return alert(err)
+ save(ps,links,null,true)
+}
+function tableEditor(){
+ return '<div class=row><span class=grow>'+draft.length+' rows · edits are staged until saved</span><button onclick="appendRow()">＋ Row</button><button onclick="leaveTableEdit()">Cancel</button><button class=primary onclick="saveTable()">Save changes</button></div><div class="scroll editgrid"><table><thead><tr><th>#</th>'+tableKeys.map(k=>'<th>'+esc(fields[k]||'Notes')+'</th>').join('')+'</tr></thead><tbody>'+draft.map((p,i)=>'<tr><td>'+ (i+1)+'</td>'+tableKeys.map((k,j)=>'<td><input aria-label="'+esc((fields[k]||'Notes')+' row '+(i+1))+'" data-r="'+i+'" data-c="'+j+'" value="'+esc(p[k])+'"></td>').join('')+'</tr>').join('')+'</tbody></table></div><p class=muted>Paste a block of cells from Sheets or Excel starting at any cell. New rows are added automatically.</p>'
+}
+function wireGrid(root){
+ root.oninput=e=>{let el=e.target;if(el.dataset.r!==undefined)draft[Number(el.dataset.r)][tableKeys[Number(el.dataset.c)]]=el.value}
+ root.onpaste=e=>{
+  let el=e.target;if(el.dataset.r===undefined)return
+  let txt=e.clipboardData.getData('text/plain');if(!/[\t\n]/.test(txt))return
+  e.preventDefault()
+  let r=Number(el.dataset.r),c=Number(el.dataset.c),rows=txt.replace(/\r\n?/g,'\n').replace(/\n$/,'').split('\n').map(x=>x.split('\t'))
+  if(rows.some(row=>row.length>tableKeys.length-c))return alert('Pasted cells exceed the available columns.')
+  rows.forEach((row,i)=>{while(draft.length<=r+i)draft.push({id:newId(),name:''});row.forEach((value,j)=>draft[r+i][tableKeys[c+j]]=value)})
+  draw();root.querySelector('[data-r="'+r+'"][data-c="'+c+'"]')?.focus()
+ }
+ root.onkeydown=e=>{
+  let el=e.target;if(el.dataset.r===undefined||!['Enter','Tab'].includes(e.key))return
+  let r=+el.dataset.r,c=+el.dataset.c
+  if(e.key==='Enter'){r+=e.shiftKey?-1:1}else{c+=e.shiftKey?-1:1;if(c>=tableKeys.length){c=0;r++}if(c<0){c=tableKeys.length-1;r--}}
+  let next=root.querySelector('[data-r="'+r+'"][data-c="'+c+'"]')
+  if(next){e.preventDefault();next.focus();next.select()}
+ }
+}
+
+function home(){
+ app.classList.toggle('cards-view',view==='Cards');networkStop();
+ if(!person(focusId))focusId=''
+ const tabs=['Cards','Table','Network']
+ app.innerHTML='<nav>'+tabs.map(v=>'<button class="'+(view===v?'active':'')+'" data-view="'+v+'" onclick="setView(this.dataset.view)">'+v+'</button>').join('')+'<span class=grow></span>'+(view==='Table'?'<button onclick="importer()">Import CSV</button>':'')+'</nav>'+
+ (view==='Cards'?'<div id=results aria-live=polite></div><div class=search-wrap><form class=searchbox id=commandForm><input id=q value="'+esc(query)+'" placeholder="Search, compare, or /add…" aria-label="Search or command" autocomplete=off oninput="commandInput()"><button class=primary aria-label="Submit command">↑</button></form></div>':
+ view==='Table'?'<div class=row><h1 class=grow>Everyone</h1>'+(!draft?'<button class=primary onclick="enterTableEdit()">Edit table</button>':'')+'</div>'+(!draft?'<div class=filter-toolbar><input class=search id=q aria-label="Filter people" value="'+esc(query)+'" placeholder="Filter people…" oninput="query=this.value;draw()"><details id=filterMenu><summary>Filters <span id=filterCount></span> ▾</summary><div class=filter-panel>'+['country','year','gender','major','group','room'].map(k=>'<label>'+fields[k]+'<select aria-label="'+fields[k]+'" data-filter="'+k+'" onchange="filters[this.dataset.filter]=this.value;draw()"><option value="">All</option>'+options([...new Set(people.map(p=>p[k]).filter(Boolean))].sort(),filters[k])+'</select></label>').join('')+'<button onclick="filters={};home()">Clear filters</button></div></details></div>':'')+'<div id=results></div>':
+ '<div class=row><div class=grow><h1>Relationship network</h1><p class=muted>Explore social clusters. People with stronger connections are pulled closer together.</p></div><button class=primary onclick="edge()">＋ Add connection</button></div><div id=results></div>')
+ if($('commandForm'))$('commandForm').onsubmit=e=>{e.preventDefault();submitCommand()}
+ draw()
+}
+function setView(v){if(draft&&!confirm('Discard unsaved table changes?'))return;draft=null;view=v;filters={};query='';focusId='';home()}
+function ask(b){query=b.textContent;$('q').value=query;draw()}
+const words=s=>String(s??'').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()
+const tokens=s=>words(s).split(' ').filter(Boolean)
+const months='january february march april may june july august september october november december'.split(' ')
+const fillers=new Set('a an the who what which is are was were be been people person persons ppl student students in on at of to from with for and that those show find me please list all born birthday birthdays takes take taking studies studying study reads doing doing currently have has anyone there room number name whose can you tell about compare versus vs'.split(' '))
+const majorGroups=[
+ ['ee','electrical engineering','electronic engineering','electronics engineering','electrical and electronic engineering','electrical and electronics engineering','电子工程','电机工程'],
+ ['me','mech eng','mechanical eng','mechanical engineering','机械工程'],
+ ['ce','civil eng','civil engineering','土木工程'],
+ ['cs','computer science','computer science and technology','计算机科学与技术'],
+ ['ds','data science','数据科学']
+]
+const genderGroups=[['female','females','f','woman','women','girl','girls','女'],['male','males','m','man','men','boy','boys','男']]
+function editDistance(a,b){
+ let d=Array.from({length:a.length+1},(_,i)=>[i]);for(let j=0;j<=b.length;j++)d[0][j]=j
+ for(let i=1;i<=a.length;i++)for(let j=1;j<=b.length;j++){
+  d[i][j]=Math.min(d[i-1][j]+1,d[i][j-1]+1,d[i-1][j-1]+(a[i-1]===b[j-1]?0:1))
+  if(i>1&&j>1&&a[i-1]===b[j-2]&&a[i-2]===b[j-1])d[i][j]=Math.min(d[i][j],d[i-2][j-2]+1)
+ }
+ return d[a.length][b.length]
+}
+function monthIndex(t){
+ let n=months.findIndex(m=>m===t||m.slice(0,3)===t||t==='sept'&&m==='september')
+ if(n>=0)return n
+ if(t.length<4)return -1
+ let close=months.map((m,i)=>[i,editDistance(t,m)]).filter(x=>x[1]<=1)
+ return close.length===1?close[0][0]:-1
+}
+function identity(t){
+ const k=words(t)
+ if(!k)return []
+ let exact=people.filter(p=>[p.name,p.cn,p.sid].some(v=>words(v)===k))
+ if(exact.length)return exact
+ return people.filter(p=>[p.name,p.cn,p.sid].some(v=>words(v).startsWith(k)||tokens(v).includes(k)))
+}
+function relationFilter(q){
+ const rel=q.match(/\b(roommates?|friends?|connected|dating|classmates?|partners?)\s+(?:(?:of|with|to|is)\s+)?(.+)/i)
+ if(!rel)return null
+ let t=identity(rel[2].trim().replace(/[?？]+$/,''))
+ if(t.length!==1)return {test:()=>false}
+ let id=t[0],kind=rel[1].toLowerCase(),type=kind.startsWith('room')?'Roommates':kind.startsWith('class')?'Classmates':kind.startsWith('friend')?'Friends':'Dating'
+ return {test:p=>p!==id&&((type==='Roommates'&&norm(id.room)&&norm(id.room)===norm(p.room))||(type==='Classmates'&&norm(id.group)&&p.group===id.group&&p.year===id.year)||edges(id.id).some(l=>other(l,id.id)===p.id&&(kind==='connected'||l.type===type)))}
+}
+function makeSearch(raw){
+ const q=words(raw)
+ if(!q)return {test:()=>true,terms:[]}
+ const exact=people.filter(p=>[p.name,p.cn,p.sid].some(v=>words(v)===q))
+ if(exact.length)return {test:p=>exact.includes(p),terms:[raw.trim()]}
+ const relation=relationFilter(raw.trim());if(relation)return {...relation,terms:[raw.trim()]}
+ if(/\bmissing birthdays?\b/.test(q))return {test:p=>!p.birthday,terms:['Missing birthdays']}
+ const dict=new Map()
+ function register(key,persons){
+  if(!key||fillers.has(key))return
+  if(!dict.has(key))dict.set(key,new Set())
+  for(const p of persons)dict.get(key).add(p.id)
+ }
+ for(const p of people){
+  for(const k of [...Object.keys(fields),'notes']){
+   const value=words(p[k]);if(!value)continue
+   if(k==='birthday')continue
+   // Full phrases and individual tokens. Long notes only contribute tokens.
+   if(k!=='notes'&&value.split(' ').length<=8)register(value,[p])
+   for(const word of tokens(value))register(word,[p])
+  }
+  for(const group of majorGroups)if(group.includes(words(p.major))||group.includes(words(p.track)))for(const alias of group)register(alias,[p])
+  for(const group of genderGroups)if(group.includes(words(p.gender)))for(const alias of group)register(alias,[p])
+ }
+ // Known categories must filter even if nobody currently matches.
+ for(const group of majorGroups){
+  const ids=new Set(people.filter(p=>[p.major,p.track].some(v=>group.some(alias=>words(v)===alias||(alias.includes(' ')&&(' '+words(v)+' ').includes(' '+alias+' '))))).map(p=>p.id))
+  for(const alias of group)dict.set(alias,ids)
+ }
+ for(const group of genderGroups){
+  const ids=new Set(people.filter(p=>group.includes(words(p.gender))).map(p=>p.id))
+  for(const alias of group)dict.set(alias,ids)
+ }
+ const ts=tokens(q),criteria=[],terms=[]
+ for(let i=0;i<ts.length;){
+  const t=ts[i]
+  if(fillers.has(t)){i++;continue}
+  let found=false
+  for(let n=Math.min(8,ts.length-i);n>=2;n--){
+   const key=ts.slice(i,i+n).join(' ')
+   if(dict.has(key)){let ids=dict.get(key);criteria.push(p=>ids.has(p.id));terms.push(key);i+=n;found=true;break}
+  }
+  if(found)continue
+  const m=monthIndex(t)
+  if(m>=0){criteria.push(p=>Number(p.birthday?.split('-')[0])===m+1);terms.push(months[m]);i++;continue}
+  if(dict.has(t)){let ids=dict.get(t);criteria.push(p=>ids.has(p.id));terms.push(t);i++;continue}
+  // Prefix matching for live typing; avoid incidental two-letter substring matches.
+  if(t.length>=3&&i===ts.length-1&&!/^[0-9]+$/.test(t)){
+   let ids=new Set()
+   for(const [key,values] of dict)if(key.startsWith(t))for(const id of values)ids.add(id)
+   if(ids.size){criteria.push(p=>ids.has(p.id));terms.push(t)}
+  }
+  i++
+ }
+ return {test:p=>criteria.length>0&&criteria.every(fn=>fn(p)),terms}
+}
+function match(){
+ const search=makeSearch(query)
+ return people.filter(p=>search.test(p)&&Object.entries(filters).every(([k,v])=>!v||p[k]===v)).sort((a,b)=>!a[order]?Number(!!b[order]):!b[order]?-1:direction*a[order].localeCompare(b[order],undefined,{numeric:true}))
+}
+function compareMode(){return /^\/?compare(?:\s|$)/i.test(query.trim())}
+function compareResults(){
+ const raw=query.trim().replace(/^\/?compare\s*/i,'')
+ if(!raw)return '<p class=empty-hint>Compare two or three people by name or student ID, e.g. compare Mina Park, Leo Silva.</p>'
+ let parts=raw.split(/\s*(?:,|;|＆|&)\s*|\s+(?:and|vs\.?|versus|with)\s+/i).filter(Boolean)
+ if(parts.length===1){
+  // Also accept two or three full names with spaces between them.
+  let remain=words(parts[0]),found=[]
+  const names=people.flatMap(p=>[p.name,p.cn,p.sid].filter(Boolean)).sort((a,b)=>words(b).length-words(a).length)
+  while(remain){
+   let n=names.find(x=>remain===words(x)||remain.startsWith(words(x)+' '))
+   if(!n)break
+   found.push(n);remain=remain.slice(words(n).length).trim()
+  }
+  if(!remain&&found.length>1)parts=found
+ }
+ if(parts.length<2||parts.length>3)return '<p class=empty-hint>Enter two or three names separated by commas or “and”.</p>'
+ let matches=parts.map(identity)
+ if(matches.some(x=>x.length!==1))return '<p class=empty-hint>'+esc(parts.filter((x,i)=>matches[i].length!==1).map(x=>'“'+x+'”').join(', '))+' — use a unique full name or student ID.</p>'
+ let ps=matches.map(x=>x[0])
+ if(new Set(ps.map(p=>p.id)).size!==ps.length)return '<p class=empty-hint>Choose different people.</p>'
+ return '<div class=results-head><span>'+ps.length+' profiles compared</span></div><div class=compare-scroll><div class=compare-grid style="--columns:'+ps.length+'">'+ps.map(p=>'<article class=compare-card><div class=compare-person>'+avatar(p)+'<h2>'+esc(p.name)+'</h2><button data-id="'+esc(p.id)+'" onclick="profile(this.dataset.id)">Open profile</button></div>'+Object.entries(fields).filter(([k])=>k!=='name').map(([k,label])=>'<div class=compare-field><small>'+esc(label)+'</small><div>'+esc(p[k]||'—')+'</div></div>').join('')+'<div class=compare-field><small>Notes</small><div>'+esc(p.notes||'—')+'</div></div><div class=compare-field><small>Connections</small><div>'+edges(p.id).map(l=>esc(person(other(l,p.id))?.name||'')+' · '+esc(l.type)).join('<br>')+'</div></div></article>').join('')+'</div></div>'
+}
+function draw(){
+ networkStop();const list=match(),keys=Object.keys(fields),root=$('results');if(!root)return;root.oninput=root.onpaste=root.onkeydown=null
+ if(view==='Cards'){
+  if(!query.trim()){root.innerHTML='';return}
+  if(compareMode()){root.innerHTML=compareResults();return}
+  if(commandMode()){root.innerHTML='<div class=card-detail><p>Press Enter or ↑ to review changes.</p><small>/add #name: Alex #room: 234<br>/update Alex #room: 235 #notes: Likes chess<br>#Alex #room: 235</small><p id=commandStatus role=alert></p></div>';return}
+  const q=norm(query),direct=list.filter(p=>[p.name,p.cn,p.sid].some(v=>norm(v)===q))
+  if(direct.length===1){let p=direct[0];root.innerHTML='<div class=card-detail><div class=profile-top>'+avatar(p)+'<div class=grow><h2>'+esc(p.name)+'</h2><small>'+esc([p.cn,p.country,p.major].filter(Boolean).join(' · '))+'</small></div><button onclick="profile(\''+p.id+'\')">Open full profile ↗</button></div><div class=fields>'+[['Student ID',p.sid],['Room',p.room],['School year',p.year],['Birthday',p.birthday],['Country',p.country],['Major',p.major]].map(([k,v])=>'<div><small>'+k+'</small><div>'+esc(v||'—')+'</div></div>').join('')+'</div><button onclick="profile(\''+p.id+'\')">View full card</button></div>';return}
+  root.innerHTML='<div class=results-head><span>'+list.length+' '+(list.length===1?'person':'people')+' found</span><span>Tap a person to expand their card</span></div><div class=result-list>'+list.map(p=>'<button class=result-row onclick="profile(\''+p.id+'\')">'+avatar(p)+'<span class=result-main><b>'+esc(p.name)+'</b><small>'+esc([p.cn,p.country,p.year?'Class of '+p.year:'',p.room?'Room '+p.room:''].filter(Boolean).join(' · '))+'</small></span><span class=pill>View</span></button>').join('')+'</div>'+(list.length?'':'<p class=empty-hint>No matches found.</p>');return
+ }
+ if(view==='Table'){
+  if($('filterCount')){$('filterCount').textContent=Object.values(filters).filter(Boolean).length||''}
+  if(draft){root.innerHTML=tableEditor();wireGrid(root);return}
+  root.innerHTML='<div class=results-head><span>'+list.length+' of '+people.length+' people</span><span>Click a column to sort · select a row to open</span></div><div class=scroll><table><tr>'+keys.map(k=>'<th onclick="direction=order===\''+k+'\'?-direction:1;order=\''+k+'\';draw()">'+fields[k]+(order===k?(direction===1?' ↑':' ↓'):'')+'</th>').join('')+'</tr>'+list.map(p=>'<tr onclick="profile(\''+p.id+'\')">'+keys.map(k=>'<td>'+esc(p[k]||'—')+'</td>').join('')+'</tr>').join('')+'</table></div>';return
+ }
+ root.innerHTML=network(people);startNetwork3D()
+}
+function show(html){modal.innerHTML='<div class=row><span class=grow></span><button aria-label=Close onclick="modal.close()">×</button></div>'+html;modal.showModal();modal.scrollTop=0}
+function profile(id){
+ let p=person(id)
+ show(avatar(p)+'<h2>'+esc(p.name)+'</h2><button onclick="edit(\''+id+'\')">Edit profile</button><hr><div class=fields>'+Object.entries(fields).slice(1).map(([k,n])=>'<div><small>'+n+'</small><div>'+esc(p[k]||'—')+'</div></div>').join('')+'</div><section class=warm><b>Notes & fun facts</b><p>Shared with everyone who has access</p><textarea id=notes>'+esc(p.notes)+'</textarea><button onclick="note(\''+id+'\')">Save notes</button></section><h2>Connections</h2>'+edges(id).map(l=>'<p><button onclick="profile(\''+other(l,id)+'\')">'+esc(person(other(l,id)).name)+'</button> <button onclick="edge(\''+l.id+'\')">'+esc(l.type)+' · '+l.level+'/5</button></p>').join('')+'<button onclick="edge(null,\''+id+'\')">＋ Connection</button> <button onclick="view=\'Network\';focusId=\''+id+'\';query=\'\';filters={};modal.close();home()">Show circle</button>')
+}
+function note(id){save(people.map(p=>p.id===id?{...p,notes:$('notes').value}:p),links,id)}
+function edit(id){
+ let p=person(id)||{}
+ show('<h2>'+(id?'Edit profile':'New person')+'</h2><form id=editor><div class=fields>'+Object.entries(fields).map(([k,n])=>'<label>'+n+'<input name="'+k+'" value="'+esc(p[k])+'" '+(k==='name'?'required':k==='birthday'?'placeholder="MM-DD"':k==='birthYear'?'pattern="[0-9]{4}"':'')+'></label>').join('')+'</div><label>Photo<input type=file id=pic accept="image/png,image/jpeg,image/webp"></label><input type=checkbox id=remove> Remove photo<hr><button class=primary>Save profile</button> '+(id?'<button type=button id=del>Delete person</button>':'')+'</form>')
+ if(id)$('del').onclick=()=>{if(confirm('Delete this person, notes and connections?'))save(people.filter(x=>x!==p),links.filter(l=>l.a!==id&&l.b!==id))}
+ $('editor').onsubmit=async e=>{
+ e.preventDefault()
+ let x={...p,...Object.fromEntries(new FormData(e.target)),id:id||crypto.randomUUID()}
+ for(let k in fields)x[k]=x[k].trim()
+ if(!x.name||x.sid&&people.some(y=>y!==p&&y.sid===x.sid))return alert('Enter a name and a unique ID if known.')
+ if(x.birthday&&!valid(x.birthday,x.birthYear))return alert('Use a valid MM-DD birthday.')
+ if($('remove').checked)x.photo=''
+ let f=$('pic').files[0]
+ if(f)try{let img=await createImageBitmap(f),c=document.createElement('canvas'),s=Math.min(img.width,img.height);c.width=c.height=200;c.getContext('2d').drawImage(img,(img.width-s)/2,(img.height-s)/2,s,s,0,0,200,200);x.photo=c.toDataURL('image/jpeg',.8)}catch{return alert('Choose a valid photo')}
+ save([...people.filter(y=>y!==p),x],links,x.id)
+ }
+}
+function valid(b,y){let s=(y||'2000')+'-'+b,d=new Date(s);return !isNaN(d)&&d.toISOString().slice(0,10)===s}
+function edge(id,a){
+ if(people.length<2)return alert('Add two people first.')
+ let l=links.find(x=>x.id===id)||{a:a||people[0].id,level:'3'}
+ show('<h2>Connection</h2><form id=connection><label>Person A<select name=a>'+choose(l.a)+'</select></label><label>Person B<select name=b>'+choose(l.b||people.find(p=>p.id!==l.a).id)+'</select></label><label>Relationship<select name=type>'+options(types,l.type)+'</select></label><label>Closeness · 1 distant to 5 closest<select name=level>'+options(['1','2','3','4','5'],l.level)+'</select></label><p>Visible to all members. Only record connections both people agree to share.</p><button class=primary>Save connection</button> '+(id?'<button type=button id=del>Remove</button>':'')+'</form>')
+ let rest=links.filter(x=>x!==l)
+ if(id)$('del').onclick=()=>{if(confirm('Remove this connection?'))save(people,rest)}
+ $('connection').onsubmit=e=>{e.preventDefault();let x=Object.fromEntries(new FormData(e.target));if(x.a===x.b||rest.some(y=>y.type===x.type&&[y.a,y.b].includes(x.a)&&[y.a,y.b].includes(x.b)))return alert('Choose two different people and a new connection.');save(people,[...rest,{...x,id:id||crypto.randomUUID()}])}
+}
+function network(list){
+ list=list.filter(p=>!focusId||p.id===focusId||edges(focusId).some(l=>other(l,focusId)===p.id));const filtered=new Map(list.map(p=>[p.id,p]));let nodes=[...filtered.values()],edgesNow=links.filter(l=>filtered.has(l.a)&&filtered.has(l.b))
+ const legend=types.map((t,i)=>'<span style="color:'+colors[i]+'">● '+t+'</span>').join('')
+ return '<div class=network-tools><select aria-label="Focus person" onchange="focusId=this.value;draw()"><option value="">All people</option>'+choose(focusId)+'</select><button onclick="resetNetwork()">Reset view</button><span class=grow></span><span class=muted>'+nodes.length+' people · '+edgesNow.length+' relationships</span></div><div class=legend>'+legend+'</div><div class=network-shell><canvas id=network3d aria-label="Interactive three-dimensional relationship network"></canvas></div><div class=network-note>Drag to rotate · scroll or pinch to zoom · select a node to open a profile. Closer relationships have thicker links. Groups form naturally from the manually recorded connections.</div>'
+}
+function resetNetwork(){focusId='';draw()}
+function startNetwork3D(){
+ const canvas=$('network3d');if(!canvas)return;const ctx=canvas.getContext('2d'),box=canvas.getBoundingClientRect(),dpr=Math.min(devicePixelRatio||1,2);canvas.width=box.width*dpr;canvas.height=box.height*dpr;ctx.scale(dpr,dpr)
+ const W=box.width,H=box.height,ps=people.filter(p=>!focusId||p.id===focusId||edges(focusId).some(l=>other(l,focusId)===p.id)),ids=new Set(ps.map(p=>p.id)),es=links.filter(l=>ids.has(l.a)&&ids.has(l.b))
+ const n=ps.length,pts=ps.map((p,i)=>{let a=i*2.399963,r=105+Math.sqrt(i+1)*23;return {p,x:Math.cos(a)*r,y:(Math.sin(a*1.31))*r*.7,z:Math.sin(a)*r*.8,vx:0,vy:0,vz:0}}),byId=new Map(pts.map(v=>[v.p.id,v]))
+ let rotX=-.28,rotY=.25,zoom=1,drag=null,raf=0,selected=null,dirty=true;const pointers=new Map();let pinch=0
+ // Seed the layout by graph communities, then relax connected nodes toward one another.
+ for(let k=0;k<Math.min(150,Math.max(20,Math.floor(18000000/(n*n||1))));k++){
+  for(let i=0;i<n;i++)for(let j=i+1;j<n;j++){let a=pts[i],b=pts[j],dx=a.x-b.x,dy=a.y-b.y,dz=a.z-b.z,d2=dx*dx+dy*dy+dz*dz+1,f=5000/d2/Math.sqrt(d2);a.vx+=dx*f*.12;a.vy+=dy*f*.12;a.vz+=dz*f*.12;b.vx-=dx*f*.12;b.vy-=dy*f*.12;b.vz-=dz*f*.12}
+  for(const e of es){let a=byId.get(e.a),b=byId.get(e.b);if(!a||!b)continue;let dx=b.x-a.x,dy=b.y-a.y,dz=b.z-a.z,d=Math.sqrt(dx*dx+dy*dy+dz*dz)||1,target=e.type==='Conflict'?240:45+(5-Number(e.level))*30,f=(d-target)*.075/d;a.vx+=dx*f;a.vy+=dy*f;a.vz+=dz*f;b.vx-=dx*f;b.vy-=dy*f;b.vz-=dz*f}
+  for(const a of pts){a.vx+=-a.x*.0008;a.vy+=-a.y*.0008;a.vz+=-a.z*.0008;let speed=Math.hypot(a.vx,a.vy,a.vz),cap=Math.min(1,12/(speed||1));a.x+=a.vx*cap;a.y+=a.vy*cap;a.z+=a.vz*cap;a.vx*=.82;a.vy*=.82;a.vz*=.82}
+ }
+ const radius=Math.max(1,...pts.map(a=>Math.hypot(a.x,a.y,a.z))),fit=Math.min(1,Math.max(0.03,(Math.min(W,H)/2-40)/(radius*1.35)));
+ function project(a){let cy=Math.cos(rotY),sy=Math.sin(rotY),cx=Math.cos(rotX),sx=Math.sin(rotX),x=a.x*cy-a.z*sy,z=a.x*sy+a.z*cy,y=a.y*cx-z*sx;z=a.y*sx+z*cx;let depth=1/(1+z/(radius*3));return {x:W/2+x*depth*zoom*fit,y:H/2+y*depth*zoom*fit,z,scale:depth*zoom*Math.sqrt(fit)}}
+ function frame(){if(!canvas.isConnected)return;if(!dirty){raf=requestAnimationFrame(frame);return}dirty=false;ctx.clearRect(0,0,W,H);let projected=new Map(pts.map(a=>[a.p.id,project(a)]));
+  // soft depth grid / ambient points
+  for(let i=0;i<70;i++){let x=(i*97)%W,y=(i*151)%H;ctx.fillStyle='rgba(190,210,195,.10)';ctx.fillRect(x,y,1,1)}
+  for(const e of es){let a=projected.get(e.a),b=projected.get(e.b);if(!a||!b)continue;let c=colors[types.indexOf(e.type)]||'#8b9991';ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.strokeStyle=c;ctx.globalAlpha=.22+Number(e.level)*.095;ctx.lineWidth=(.6+Number(e.level)*.62)*Math.min(a.scale,b.scale);ctx.stroke();ctx.globalAlpha=1}
+  let sorted=[...pts].sort((a,b)=>projected.get(b.p.id).z-projected.get(a.p.id).z);for(const a of sorted){let q=projected.get(a.p.id),r=Math.max(4.5,8*q.scale),active=selected===a.p.id||focusId===a.p.id;ctx.beginPath();ctx.arc(q.x,q.y,r+(active?3:0),0,Math.PI*2);ctx.fillStyle=active?'#d7f5a5':'#c5d4cc';ctx.shadowColor=active?'#d7f5a5':'#8ab4a0';ctx.shadowBlur=active?20:10;ctx.fill();ctx.shadowBlur=0;ctx.lineWidth=1.3;ctx.strokeStyle='#263a32';ctx.stroke();if(q.scale>.58){ctx.font=(11*q.scale+1)+'px Inter,system-ui';ctx.textAlign='center';ctx.fillStyle='#e0e7e2';ctx.fillText(a.p.name.length>19?a.p.name.slice(0,18)+'…':a.p.name,q.x,q.y+r+14*q.scale)}}
+  raf=requestAnimationFrame(frame)
+ }
+ frame()
+ canvas.onpointerdown=e=>{pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});if(pointers.size===1)drag={x:e.clientX,y:e.clientY,moved:false};else{drag=null;const [a,b]=pointers.values();pinch=Math.hypot(a.x-b.x,a.y-b.y)}canvas.setPointerCapture(e.pointerId)}
+ canvas.onpointermove=e=>{if(!pointers.has(e.pointerId))return;pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});if(pointers.size===2){const [a,b]=pointers.values(),d=Math.hypot(a.x-b.x,a.y-b.y);if(pinch>0)zoom=Math.max(.45,Math.min(3,zoom*d/pinch));pinch=d;dirty=true;return}if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;if(Math.abs(dx)+Math.abs(dy)>2)drag.moved=true;rotY+=dx*.008;rotX=Math.max(-1.4,Math.min(1.4,rotX+dy*.008));drag.x=e.clientX;drag.y=e.clientY;dirty=true}
+ canvas.onpointerup=e=>{if(pointers.size===1&&drag&&!drag.moved){let rect=canvas.getBoundingClientRect(),x=e.clientX-rect.left,y=e.clientY-rect.top,best=null,dist=24;for(const a of pts){let q=project(a),d=Math.hypot(q.x-x,q.y-y);if(d<dist){dist=d;best=a.p}}if(best){selected=best.id;dirty=true;profile(best.id)}}pointers.delete(e.pointerId);drag=null;pinch=0}
+ canvas.onpointercancel=()=>{pointers.clear();drag=null;pinch=0}
+ canvas.onwheel=e=>{e.preventDefault();zoom=Math.max(.45,Math.min(3,zoom*(e.deltaY>0?.92:1.08)));dirty=true}
+ canvas.oncontextmenu=e=>e.preventDefault()
+ const resize=()=>{if(canvas.isConnected){networkStop();startNetwork3D()}};window.addEventListener('resize',resize);networkStop=()=>{cancelAnimationFrame(raf);window.removeEventListener('resize',resize)}
+}
+function csv(s){
+ let rows=[],row=[],cell='',quoted=false
+ for(let i=0;i<s.length;i++){
+ let c=s[i]
+ if(c==='"'){if(quoted&&s[i+1]==='"'){cell+='"';i++}else quoted=!quoted}
+ else if(!quoted&&c===','){row.push(cell.trim());cell=''}
+ else if(!quoted&&c==='\n'){rows.push([...row,cell.trim()]);cell='';row=[]}
+ else cell+=c
+ }
+ if(quoted)throw Error('Unclosed quote in file')
+ return [...rows,[...row,cell.trim()]]
+}
+function importer(){
+ if(draft)return alert('Finish or cancel table editing first.');if(demo)return show('<h2>Private import</h2><p>Import is available in the server version only. Keep real data out of this demo.</p>')
+ show('<h2>Import cohort</h2><p>Export one tab from Ppl list as CSV. Each import adds records. Review access and consent first. Existing student IDs are skipped.</p><label>School year<select id=year><option>2026</option><option>2025</option></select></label><input type=file id=file accept=".csv"><p id=summary></p><button hidden id=commit class=primary>Import</button>')
+ $('year').onchange=()=>{$('commit').hidden=true;$('file').value=''}
+ $('file').onchange=async()=>{
+ $('commit').hidden=true
+ try{
+ let rows=csv(await $('file').files[0].text()),i=rows.findIndex(r=>r.some(c=>norm(c)==='student id'))
+ if(i<0)throw Error('Missing Student ID header')
+ let header=rows[i].map(norm),add=[],skip=0,year=$('year').value
+ let names={cn:'chinese name',gender:'sex',sid:'student id',room:'room',domestic:'domestic??',major:'major',group:'class',track:'track',phone:'phone number'}
+ for(let r of rows.slice(i+1)){
+ let get=k=>r[header.indexOf(k)]||''
+ let p={year,id:crypto.randomUUID(),name:get('name')||get('english name')||get('chinese name'),country:get('country')||r[1]||'',notes:get('notes')||get('random info')}
+ for(let k in names)p[k]=get(names[k])
+ if(!p.name)continue
+ if([...people,...add].some(x=>p.sid?x.sid===p.sid:x.name===p.name&&x.year===year&&x.cn===p.cn)){skip++;continue}
+ let b=get('birthday'),m=b.match(/^(?:(\d{4}|[\d?]{4})?-)?(\d{1,2})-(\d{1,2})$/),y=get('year')
+ if(m){let md=m[2].padStart(2,'0')+'-'+m[3].padStart(2,'0');if(valid(md))p.birthday=md}
+ let by=m?.[1]||y
+ if(/^\d{4}$/.test(by)&&(!p.birthday||valid(p.birthday,by)))p.birthYear=by
+ if(b&&(!p.birthday||b.includes('?'))||y&&y!==p.birthYear)p.notes+='\nSource birthday / year: '+b+' / '+y
+ add.push(p)
+ }
+ $('summary').textContent=add.length+' new · '+skip+' duplicates skipped. First entries: '+add.slice(0,3).map(p=>p.name).join(', ')
+ $('commit').hidden=!add.length
+ $('commit').onclick=()=>save([...people,...add],links)
+ }catch(e){$('summary').textContent=e.message}
+ }
+}
+if(!demo)setInterval(async()=>{if(!$('gate'))try{if((await fetch('/check')).status===401)lock()}catch{lock()}},60000)
+lock()
+</script></html>

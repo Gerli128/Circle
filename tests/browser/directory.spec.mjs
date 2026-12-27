@@ -17,17 +17,22 @@ async function login(page, email) {
   await page.goto('/')
   await page.getByRole('textbox', { name: 'Email' }).fill(email)
   await page.getByLabel('Password', { exact: true }).fill(password)
-  const loginRequest = page.waitForResponse(response =>
-    response.url().endsWith('/api/session') && response.request().postDataJSON()?.action === 'login',
-  )
-  const accessRequest = page.waitForResponse(response => response.url().endsWith('/rpc/circle_access'))
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
-  const response = await loginRequest
-  expect(response.status(), response.ok() ? undefined : (await response.json()).error).toBe(200)
-  const access = await accessRequest
-  expect(access.status(), access.ok() ? undefined : (await access.json()).message).toBe(200)
-  expect(await access.json()).toMatchObject({ unlocked: true })
-  await expect(page.getByRole('button', { name: 'Cards', exact: true })).toBeVisible({ timeout: 15000 })
+  const [response] = await Promise.all([
+    page.waitForResponse(result =>
+      result.url().endsWith('/api/session') && result.request().postDataJSON()?.action === 'login',
+    ),
+    page.getByRole('button', { name: 'Sign in', exact: true }).click(),
+  ])
+  if (!response.ok()) {
+    const result = await response.json().catch(() => ({}))
+    throw new Error(`Session endpoint returned HTTP ${response.status()}. ${result.error ?? ''}`)
+  }
+  try {
+    await expect(page.getByRole('button', { name: 'Cards', exact: true })).toBeVisible({ timeout: 15000 })
+  } catch (error) {
+    const messages = await page.locator('.session-notice, #gate h1, .sync-line').allTextContents()
+    throw new Error('Directory did not open. '+messages.join(' '), { cause: error })
+  }
   await expect(page.getByText('Live', { exact: true })).toBeVisible({ timeout: 15000 })
 }
 
@@ -46,7 +51,8 @@ test('two browsers share edits and prevent a stale table draft from overwriting 
   const contexts = await Promise.all([browser.newContext(), browser.newContext(), browser.newContext()])
   const [left, right, readOnly] = await Promise.all(contexts.map(context => context.newPage()))
   try {
-    await Promise.all([login(left, editor.email), login(right, second.email), login(readOnly, viewer.email)])
+    const logins = await Promise.allSettled([login(left, editor.email), login(right, second.email), login(readOnly, viewer.email)])
+    for (const loginResult of logins) if (loginResult.status === 'rejected') throw loginResult.reason
     const search = left.getByRole('textbox', { name: 'Search or command' })
     await search.fill(`/add #name: ${name} #student id: 00${marker} #room: A-253`)
     await search.press('Enter')

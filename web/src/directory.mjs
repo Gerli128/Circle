@@ -394,7 +394,7 @@ export function mountDirectory({
       }
     }
   }
-  const tableKeys = [...Object.keys(fields), 'newNote']
+  const tableKeys = [...Object.keys(fields).filter(key => key !== 'nicknames'), 'newNote', 'nicknames']
   // Only page the DOM. Validation, paste and the save transaction use the whole draft.
   const pageSize = 50
   let offset = 0
@@ -1018,10 +1018,11 @@ export function mountDirectory({
               .map(
                 ([k, label]) =>
                   '<div class="compare-field' +
-                  (new Set(
+                  (p[k] &&
+                  new Set(
                     ps
                       .map((x) => (k === 'sid' ? x[k] : norm(x[k])))
-                      .map(value => value ?? ''),
+                      .filter(Boolean),
                   ).size > 1
                     ? ' differs'
                     : '') +

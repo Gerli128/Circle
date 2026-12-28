@@ -14,7 +14,7 @@ Use a protected Vercel Preview with a dedicated, disposable Supabase project and
    supabase db push --linked --dry-run
    ```
 
-   If `20261120000600_circle_daily_login_boundary.sql` is already applied, the expected pending migration is [20261120000700_circle_dynamic_daily_login_accounts.sql](../supabase/migrations/20261120000700_circle_dynamic_daily_login_accounts.sql). A Phase 3 project also needs migrations `00400` through `00600`. Investigate any unexpected history before proceeding.
+   If migration `00600` is already applied, expect [00700](../supabase/migrations/20261120000700_circle_dynamic_daily_login_accounts.sql) and [00800](../supabase/migrations/20261120000800_circle_daily_login_roster.sql). If `00700` is already applied, only `00800` is pending. A Phase 3 project also needs migrations `00400` through `00600`. Investigate any unexpected history before proceeding.
 3. Run the checks below in the target project's SQL Editor. Record the existing `li-jc26` UUID privately and check it again after applying the migration. For an existing daily-login deployment, use a maintenance window with daily login disabled at both layers while swapping the database and Vercel versions. The migration replaces the three-argument session-grant RPC with a four-argument RPC.
 4. After reviewing the dry run, run `supabase db push --linked` to execute the pending migration SQL and record its version. Deploy the matching Vercel build with `VITE_CIRCLE_DAILY_LOGIN=false`. For upgrades from Phase 3, pause directory edits during the database and application switch because the relationship model changes.
 
@@ -54,11 +54,11 @@ Confirm that existing mappings and roles match the pre-deploy inventory. Keep th
 
 ## Manage the authorized username roster
 
-Use **Supabase → Authentication → Users** to find an existing confirmed user's UUID. Assign Circle membership through the existing administrator flow. Each username starts with a lowercase letter or digit and contains 3–32 lowercase letters, digits, dots, underscores or hyphens. Each user UUID can have one mapping. Circle membership and daily-login authorization are separate approvals.
+Open **Accounts** in Circle as an administrator with an unlocked session. Assign Circle membership with **Save account**, then use **Daily Login Accounts** to add, rename, or remove a username. The roster shows all Circle members, including disabled members and members with unconfirmed emails. You can remove an existing mapping for an ineligible member. Each username starts with a lowercase letter or digit and contains 3–32 lowercase letters, digits, dots, underscores or hyphens. Each user UUID can have one mapping. Circle membership and daily-login authorization are separate approvals.
 
-An active Circle administrator with an unlocked session can call `circle_manage_daily_login_account(target_user, new_username)` with their own authenticated client. Pass the target UUID and the desired name to add or rename a mapping. Pass an explicit SQL/JSON null for `new_username` to remove the mapping. The RPC checks the administrator's current Circle role and requires a confirmed, active target for adds and renames. If daily login is enabled, the administrator needs their own working username mapping or must use a database administrator for recovery.
+Circle reads the roster through the administrator-only `circle_daily_login_roster()` RPC. An active Circle administrator with an unlocked session can call `circle_manage_daily_login_account(target_user, new_username)` with their own authenticated client. Pass the target UUID and the desired name to add or rename a mapping. Pass an explicit SQL/JSON null for `new_username` to remove the mapping. The RPC checks the administrator's current Circle role and requires a confirmed, active target for adds and renames. If daily login is enabled, the administrator needs their own working username mapping or must use a database administrator for recovery.
 
-Use the following SQL from the Supabase SQL Editor for bootstrap or database administration. Run only the operation you intend, replace the sample username and UUID, and confirm the returned row. Keep existing mappings, including `li-jc26`, and skip the add for any user already mapped.
+For bootstrap or database recovery, find the target user's UUID in **Supabase → Authentication → Users** and use the following SQL in the SQL Editor. Run only the operation you intend, replace the sample username and UUID, and confirm the returned row. Keep existing mappings, including `li-jc26`, and skip the add for any user already mapped.
 
 **Add an eligible account.** A zero-row result means the user has no confirmed email or active membership. A duplicate username or UUID raises a uniqueness error.
 

@@ -6,7 +6,7 @@ test.beforeAll(async () => {
   vite = await createServer({
     server: { host: '127.0.0.1', port: 0, hmr: false, open: false },
     define: {
-      'import.meta.env.VITE_CIRCLE_DAILY_LOGIN': 'undefined',
+      'import.meta.env.VITE_CIRCLE_DAILY_LOGIN': JSON.stringify('true'),
       'import.meta.env.VITE_SUPABASE_URL': 'location.origin',
       'import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY': JSON.stringify('fictional-publishable-key'),
     },
@@ -18,7 +18,7 @@ test.afterAll(async () => {
   await vite?.close()
 })
 
-test('the default login asks for two fields and clears a failed password', async ({ page }) => {
+test('username sign-in asks for two fields and clears a failed password', async ({ page }) => {
   await page.route('**/api/session', route => route.fulfill({ status: 401, json: {
     error: 'Username or daily password was not accepted.',
   } }))

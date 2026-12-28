@@ -93,7 +93,7 @@ export default async function session(req, res) {
       return reply(res, 200, {})
     }
 
-    const usernameMode = process.env.VITE_CIRCLE_DAILY_LOGIN !== 'false'
+    const usernameMode = process.env.VITE_CIRCLE_DAILY_LOGIN === 'true'
     let result, dailyExpiresAt
     if (input.action === 'login' && usernameMode) {
       const login = await dailyLogin({

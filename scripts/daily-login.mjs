@@ -31,7 +31,7 @@ export async function dailyLogin({ username, password, url, key, secret, auth })
   // GoTrue supplied this token in the authenticated response. The grant matches it to auth.sessions.
   const { session_id } = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'))
   const granted = await admin.rpc('circle_grant_daily_session', {
-    target_user: user_id, target_session: session_id, access_day,
+    target_user: user_id, target_session: session_id, access_day, login_name,
   })
   if (granted.error || granted.data !== true) {
     await auth.signOut({ scope: 'local' })

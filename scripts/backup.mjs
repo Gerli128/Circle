@@ -6,11 +6,15 @@ import { basename, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { adminClient, connect, required, reportFailure } from './operations.mjs'
 
-const tables = [
+const legacyTables = [
   'auth.users', 'auth.identities', 'public.circle_members', 'public.people',
   'circle_private.person_contacts', 'public.person_notes', 'public.relationships',
   'circle_private.legacy_sources', 'circle_private.import_batches',
   'circle_private.gate_settings', 'public.circle_audit',
+]
+const tables = [
+  ...legacyTables, 'circle_private.relationship_archive', 'public.circle_groups', 'public.circle_group_members',
+  'circle_private.daily_login_settings', 'circle_private.daily_login_accounts',
 ]
 const photoPattern = /^[a-f0-9-]{36}\/[a-f0-9-]{36}\.jpg$/
 const archivePattern = /^circle-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\dZ-[a-f0-9]{8}\.tar\.age$/
@@ -70,7 +74,7 @@ function retentionDays() {
   return days
 }
 
-async function dumpEntries(path) {
+async function dumpEntries(path, expected = tables) {
   const listing = await command('pg_restore', ['--list', path])
   const entries = new Map()
   for (const line of listing.split('\n')) {
@@ -78,11 +82,11 @@ async function dumpEntries(path) {
     const entry = /^\d+; \d+ \d+ TABLE DATA (\w+) (\w+) /.exec(line)
     if (!entry) throw new Error('Archive contains an unexpected PostgreSQL entry.')
     const name = `${entry[1]}.${entry[2]}`
-    if (!tables.includes(name) || entries.has(name)) throw new Error('Archive contains an unexpected PostgreSQL table.')
+    if (!expected.includes(name) || entries.has(name)) throw new Error('Archive contains an unexpected PostgreSQL table.')
     entries.set(name, line)
   }
-  if (entries.size !== tables.length) throw new Error('Archive is missing a PostgreSQL table.')
-  return tables.map(table => entries.get(table)).join('\n')+'\n'
+  if (entries.size !== expected.length) throw new Error('Archive is missing a PostgreSQL table.')
+  return expected.map(table => entries.get(table)).join('\n')+'\n'
 }
 
 export async function makeBackup(directory) {
@@ -122,7 +126,7 @@ export async function makeBackup(directory) {
       photographs.push({ key, sha256: await sha(path) })
     }
 
-    const manifest = { version: 1, createdAt: new Date().toISOString(), revision,
+    const manifest = { version: 2, createdAt: new Date().toISOString(), revision,
       sourceUrl: new URL(required('VITE_SUPABASE_URL')).origin,
       databaseSha256: await sha(file), photographs }
     await writeFile(join(work, 'manifest.json'), JSON.stringify(manifest), { mode: 0o600 })
@@ -168,7 +172,7 @@ export async function publishBackup() {
 }
 
 function validateManifest(manifest) {
-  if (manifest.version !== 1 || !/^\d+$/.test(manifest.revision) || !hashPattern.test(manifest.databaseSha256) ||
+  if (![1, 2].includes(manifest.version) || !/^\d+$/.test(manifest.revision) || !hashPattern.test(manifest.databaseSha256) ||
       !Array.isArray(manifest.photographs) || manifest.photographs.some(photo =>
         !photoPattern.test(photo.key) || !hashPattern.test(photo.sha256)) ||
       new Set(manifest.photographs.map(photo => photo.key)).size !== manifest.photographs.length) {
@@ -197,12 +201,14 @@ export async function restoreBackup(archive, verifyOnly = false) {
     if (entries.length !== manifest.photographs.length + 2) throw new Error('Photo inventory did not match the archive.')
     const dump = join(work, 'database.dump')
     if (manifest.databaseSha256 !== await sha(dump)) throw new Error('Database checksum did not match.')
-    const order = await dumpEntries(dump)
+    const order = await dumpEntries(dump, manifest.version === 1 ? legacyTables : tables)
     for (const photo of manifest.photographs) {
       if (photo.sha256 !== await sha(join(work, 'photos', photo.key))) throw new Error('Photo checksum did not match.')
     }
     if (verifyOnly) return { revision: manifest.revision, photographs: manifest.photographs.length }
 
+    if (manifest.version === 1)
+      throw new Error('Restore this Phase 3 archive using Phase 3, then apply the directory migration.')
     const restoreUrl = new URL(required('CIRCLE_SUPABASE_RESTORE_URL')).origin
     if (restoreUrl === manifest.sourceUrl) throw new Error('Restore into a separate Supabase project.')
     const target = await connect('CIRCLE_RESTORE_DATABASE_URL')
@@ -214,6 +220,8 @@ export async function restoreBackup(archive, verifyOnly = false) {
       const checks = await target.query(`select exists(select 1 from auth.users) or
         exists(select 1 from public.circle_audit) or exists(select 1 from public.people) or
         exists(select 1 from circle_private.gate_settings) or
+        exists(select 1 from circle_private.relationship_archive) or exists(select 1 from public.circle_groups) or
+        exists(select 1 from circle_private.daily_login_accounts) or
         exists(select 1 from storage.objects where bucket_id='circle-photos') as occupied`)
       if (checks.rows[0].occupied) throw new Error('Restore requires a fresh project with migrations applied and an empty photo bucket.')
       for (const photo of manifest.photographs) {
@@ -233,14 +241,16 @@ export async function restoreBackup(archive, verifyOnly = false) {
       // Skip application audit triggers while replaying the original audit rows. Foreign keys remain active.
       const before = join(work, 'before.sql')
       const after = join(work, 'after.sql')
-      const watched = ['public.people', 'public.person_notes', 'public.relationships', 'public.circle_members', 'circle_private.person_contacts']
+      const watched = ['public.people', 'public.person_notes', 'public.relationships', 'public.circle_members', 'circle_private.person_contacts', 'public.circle_groups', 'public.circle_group_members']
       await writeFile(before, `select revision from public.circle_revision where singleton for update;
         do $$ begin
           if exists (select 1 from auth.users) or exists (select 1 from public.people)
-            or exists (select 1 from public.circle_audit) then
+            or exists (select 1 from public.circle_audit) or exists (select 1 from public.circle_groups)
+            or exists (select 1 from circle_private.relationship_archive) then
             raise exception 'Restore target has changed';
           end if;
         end $$;
+        delete from circle_private.daily_login_settings;
         `+watched.map(table => `alter table ${table} disable trigger user;`).join('\n')+'\n')
       await writeFile(after, watched.map(table => `alter table ${table} enable trigger user;`).join('\n')+
         `\nupdate public.circle_revision set revision = ${manifest.revision} where singleton;\n`)

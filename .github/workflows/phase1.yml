@@ -55,6 +55,7 @@ jobs:
           export CIRCLE_SUPABASE_RESTORE_PUBLISHABLE_KEY="$(jq -r '.ANON_KEY // .PUBLISHABLE_KEY' "$target_config")"
           export CIRCLE_SUPABASE_RESTORE_ADMIN_KEY="$(jq -r '.SERVICE_ROLE_KEY // .SECRET_KEY' "$target_config")"
           export CIRCLE_ORIGIN=http://127.0.0.1:3000
+          export VITE_CIRCLE_DAILY_LOGIN=false
           export CIRCLE_BACKUP_WORK_DIR="$RUNNER_TEMP/circle-backups"
           export CIRCLE_BACKUP_AGE_IDENTITY_FILE="$RUNNER_TEMP/circle-test.agekey"
           mkdir -m 700 "$CIRCLE_BACKUP_WORK_DIR"

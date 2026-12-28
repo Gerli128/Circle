@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
 import { mkdir, mkdtemp, readFile, utimes, writeFile } from 'node:fs/promises'
 import { before, after, test } from 'node:test'
 import { setTimeout as pause } from 'node:timers/promises'
@@ -9,6 +11,7 @@ import { adminClient, connect, required } from '../../scripts/operations.mjs'
 import { plan, readSources } from '../../scripts/migration-plan.mjs'
 import { importPlan, rollbackImport } from '../../scripts/migrate-sqlite.mjs'
 import { makeBackup, publishBackup, restoreBackup } from '../../scripts/backup.mjs'
+import session from '../../api/session.mjs'
 
 const url = required('VITE_SUPABASE_URL')
 const key = required('VITE_SUPABASE_PUBLISHABLE_KEY')
@@ -113,8 +116,9 @@ test('authentication, HttpOnly session, origin checks, rotation, logout and sign
 test('schema, approval, roles and RLS enforce restrictions in database and storage', async () => {
   const { editor, viewer, administrator, pending } = users
   const rls = await db.query(`select relname,relrowsecurity from pg_class
-    where relname in ('people','person_notes','relationships','circle_audit','circle_members','circle_revision')`)
-  assert.equal(rls.rows.length, 6)
+    where relname in ('people','person_notes','relationships','circle_audit','circle_members','circle_revision',
+      'circle_groups','circle_group_members','relationship_archive')`)
+  assert.equal(rls.rows.length, 9)
   assert.ok(rls.rows.every(row => row.relrowsecurity))
   assert.deepEqual((await pending.client.from('people').select('*')).data, [])
   assert.equal((await snapshot(pending.client)).error?.code, 'PT403')
@@ -201,12 +205,13 @@ test('two simultaneous sessions synchronize adds, table/profile updates, notes, 
     assert.ok((await fetch(url+'/storage/v1/object/public/circle-photos/'+photoKey)).status >= 400)
 
     const updated = await seen(() => successfulSave(administrator.client, {
-      people: [{ ...profile, room: 'A-253', phone: '000-000-0000' }],
+      people: [{ ...profile, room: 'A-253', phone: '000-000-0000', nicknames: 'Alias A, Alias B, alias a' }],
       notes: [{ id: note, operation:'upsert', person_id: personA, note_text:'Fictional note' }],
       relationships: [{ id: link, operation:'upsert', person_a_id: personB, person_b_id: personA,
         relationship_type:'Friends', closeness:'5', description:'Fictional connection' }],
     }))
     assert.equal(updated.people.find(row => row.id === personA).room, 'A-253')
+    assert.deepEqual(updated.people.find(row => row.id === personA).nicknames, ['Alias A','Alias B'])
     assert.equal(Object.hasOwn(updated.people.find(row => row.id === personA), 'phone'), false)
     assert.equal(updated.notes[0].author_id, administrator.id)
     assert.deepEqual([updated.relationships[0].person_a_id, updated.relationships[0].person_b_id], [personA, personB].sort())
@@ -226,6 +231,25 @@ test('two simultaneous sessions synchronize adds, table/profile updates, notes, 
     const edited = await seen(() => successfulSave(editor.client, batch))
     assert.equal(edited.relationships[0].relationship_type, 'Conflict')
     assert.equal(edited.relationships[0].author_id, administrator.id)
+    const groupA = randomUUID(), groupB = randomUUID()
+    const group = (id, name, members) => ({ id, operation:'upsert', name, member_ids: members.join(',') })
+    const createdGroups = await seen(() => successfulSave(editor.client, {
+      groups: [group(groupA,'Fictional Chess',[personA,personB]), group(groupB,'Fictional Art',[personA])],
+    }))
+    assert.deepEqual(createdGroups.groups.map(row => row.name), ['Fictional Art','Fictional Chess'])
+    assert.deepEqual(createdGroups.groups.map(row => row.member_ids.length), [1,2])
+    assert.equal((await save(viewer.client, { groups: [group(groupA,'Denied',[])] })).error?.code, 'PT403')
+    assert.equal((await save(editor.client, { groups: [group(groupA,'Stale',[])] }, oldRevision)).error?.code, 'PT409')
+    assert.equal((await save(editor.client, { groups: [group(groupA,'Bad member',[randomUUID()])] })).error?.code, '23503')
+    assert.equal((await save(editor.client, { relationships: [{ ...changeLink, id:randomUUID(), tags:'Music' }] })).error?.code, '23505')
+    const groupChanges = await seen(() => successfulSave(administrator.client, {
+      groups: [group(groupA,'Fictional Games',[personB]), {id:groupB,operation:'delete'}],
+    }))
+    assert.deepEqual(groupChanges.groups.map(row => [row.name, row.member_ids]), [['Fictional Games',[personB]]])
+    const groupAudit = await db.query("select changed_fields from public.circle_audit where entity_type='circle_group_members' and entity_id=$1", [groupA])
+    assert.ok(groupAudit.rows.some(row => row.changed_fields.includes('person_id')))
+    await seen(() => successfulSave(editor.client, { groups:[{id:groupA,operation:'delete'}] }))
+
     assert.equal((await save(administrator.client, {relationships:[{...changeLink, closeness:'5'}]}, oldRevision)).error?.code, 'PT409')
     for (const invalid of [
       {id:randomUUID(),person_a_id:personB,person_b_id:personA},
@@ -288,6 +312,109 @@ test('Shanghai gate is enforced on direct requests, per real session and across 
   }
 })
 
+test('username login authorizes two Supabase identities and enforces the Shanghai session boundary', async () => {
+  const { editor, viewer, administrator } = users
+  const fixturePassword = 'Fictional-Username-Test-Only'
+  const server = createServer(session).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const usernameOrigin = 'http://127.0.0.1:' + server.address().port
+  const previousOrigin = process.env.CIRCLE_ORIGIN
+  const previousMode = process.env.VITE_CIRCLE_DAILY_LOGIN
+  process.env.CIRCLE_ORIGIN = usernameOrigin
+  delete process.env.VITE_CIRCLE_DAILY_LOGIN
+
+  const api = (input, cookie) => fetch(usernameOrigin + '/api/session', {
+    method: 'POST', headers: { Origin: usernameOrigin, 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) },
+    body: JSON.stringify(input),
+  })
+  const login = (username, password) => api({ action:'login', username, password })
+  const getCookie = response => response.headers.get('set-cookie').split(';')[0]
+  const asMember = token => createClient(url, key, { accessToken: async () => token })
+
+  try {
+    await db.query("insert into circle_private.daily_login_accounts(username,user_id) values ('fictional-editor',$1)", [editor.id])
+    await db.query('update circle_private.daily_login_settings set enabled=true')
+    assert.equal((await login('fictional-editor', fixturePassword)).status, 503)
+    await db.query("insert into circle_private.daily_login_accounts(username,user_id) values ('fictional-viewer',$1)", [viewer.id])
+
+    const time = await db.query(`select
+      circle_private.daily_login_day('2026-12-31T15:59:59Z')::text as before,
+      circle_private.daily_login_day('2026-12-31T16:00:00Z')::text as after`)
+    assert.deepEqual(time.rows[0], { before: '2026-12-31', after: '2027-01-01' })
+    assert.equal((await login('fictional-editor', fixturePassword)).status, 401)
+    assert.ok((await editor.client.rpc('circle_check_daily_login', { login_name:'fictional-editor', password:fixturePassword })).error)
+    await db.query(`create or replace function circle_private.verify_daily_password(password text, shanghai_day date)
+      returns boolean language sql stable set search_path = '' as $$
+        select password = 'Fictional-Username-Test-Only' and shanghai_day = (now() at time zone 'Asia/Shanghai')::date
+      $$`)
+    const unknown = await login('unknown-user', fixturePassword)
+    assert.equal(unknown.status, 401)
+    assert.equal(unknown.headers.get('set-cookie'), null)
+    assert.equal((await snapshot(editor.client)).error?.code, 'PT403')
+    assert.equal((await snapshot(administrator.client)).error?.code, 'PT403')
+
+    for (let i = 0; i < 4; i++) {
+      const rejected = await login('fictional-editor','Wrong fictional password')
+      assert.equal(rejected.status, 401)
+      assert.equal(rejected.headers.get('set-cookie'), null)
+    }
+    const limited = await login('fictional-editor', fixturePassword)
+    assert.equal(limited.status, 401)
+    assert.deepEqual(await limited.json(), await unknown.json())
+
+    const signedInViewer = await login('fictional-viewer', fixturePassword)
+    assert.equal(signedInViewer.status, 200)
+    const view = await signedInViewer.json()
+    assert.equal(view.userId, viewer.id)
+    const gatedViewer = asMember(view.accessToken)
+    assert.ifError((await snapshot(gatedViewer)).error)
+    assert.equal((await save(gatedViewer, {})).error?.code, 'PT403')
+
+    await db.query("update circle_private.daily_login_attempts set opened_at = now() - interval '16 minutes'")
+    const signedIn = await login('Fictional-Editor', fixturePassword)
+    assert.equal(signedIn.status, 200)
+    assert.match(signedIn.headers.get('set-cookie'), /HttpOnly; SameSite=Strict/)
+    const editorSession = await signedIn.json()
+    assert.equal(editorSession.userId, editor.id)
+    assert.equal(Object.hasOwn(editorSession, 'refreshToken'), false)
+    const gatedEditor = asMember(editorSession.accessToken)
+    assert.ifError((await snapshot(gatedEditor)).error)
+    assert.deepEqual((await gatedEditor.rpc('circle_access')).data, { role:'editor', unlocked:true })
+    assert.equal((await gatedEditor.rpc('circle_accounts')).error?.code, 'PT403')
+    const expected = await db.query(`select extract(epoch from
+      (((now() at time zone 'Asia/Shanghai')::date + 1)::timestamp at time zone 'Asia/Shanghai'))::bigint as expires`)
+    assert.equal(editorSession.dailyExpiresAt, Number(expected.rows[0].expires))
+    const rotated = await api({ action:'refresh' }, getCookie(signedIn))
+    assert.equal(rotated.status, 200)
+    const refreshed = await rotated.json()
+    assert.equal(refreshed.dailyExpiresAt, editorSession.dailyExpiresAt)
+    const recreated = await admin.rpc('circle_grant_daily_session', {
+      target_user: editor.id,
+      target_session: JSON.parse(Buffer.from(editorSession.accessToken.split('.')[1], 'base64url')).session_id,
+      access_day: '2000-01-01',
+    })
+    assert.ifError(recreated.error)
+    assert.equal(recreated.data, false)
+
+    await db.query("update circle_private.daily_login_sessions set expires_at = now() - interval '1 second' where user_id=$1", [editor.id])
+    assert.deepEqual((await gatedEditor.from('people').select('id')).data, [])
+    assert.equal((await snapshot(gatedEditor)).error?.code, 'PT403')
+    const expired = await api({ action:'refresh' }, getCookie(rotated))
+    assert.equal(expired.status, 401)
+    assert.match(expired.headers.get('set-cookie'), /Max-Age=0/)
+    assert.ifError((await snapshot(gatedViewer)).error)
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+    process.env.CIRCLE_ORIGIN = previousOrigin
+    if (previousMode === undefined) delete process.env.VITE_CIRCLE_DAILY_LOGIN
+    else process.env.VITE_CIRCLE_DAILY_LOGIN = previousMode
+    await db.query('update circle_private.daily_login_settings set enabled=false')
+    await db.query('delete from circle_private.daily_login_accounts where user_id in ($1,$2)', [editor.id, viewer.id])
+    await db.query(`create or replace function circle_private.verify_daily_password(password text, shanghai_day date)
+      returns boolean language sql stable set search_path = '' as $$ select false $$`)
+  }
+})
+
 test('encrypted backup creates, verifies, publishes with retention and restores database, Auth and photo', async () => {
   const working = resolve(process.env.CIRCLE_BACKUP_WORK_DIR ?? 'backups')
   const folder = await mkdtemp(join(working, 'round-trip-'))
@@ -347,7 +474,11 @@ test('legacy database migration is transactional, idempotent, preserves original
     assert.deepEqual(record.original, expected.raw)
   }
   const current = (await snapshot(users.editor.client)).data
-  assert.equal(current.relationships.length, 15)
+  assert.equal(current.relationships.length, 11)
+  const originals = await db.query(`select original from circle_private.legacy_sources
+    where batch_id=$1 and entity_type='relationship'`, [applied.batchId])
+  assert.equal(originals.rowCount, 15)
+  assert.equal(originals.rows.filter(row => row.original.type === 'Roommates').length, 4)
   assert.equal(current.notes.length, 1)
   await rollbackImport(db, applied.batchId)
   assert.equal((await snapshot(users.editor.client)).data.people.length, 0)

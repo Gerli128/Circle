@@ -380,7 +380,7 @@ export function createScene(canvas, overlay, select, failed) {
         const offset =
           (j - (pair.length - 1) / 2) * Math.min(5, 10 / (pair.length - 1))
         center.lerpVectors(a, b, 0.5).addScaledVector(across, offset)
-        lines.add(center, thickness(edge.level), palette[edge.type], direction)
+        lines.add(center, thickness(edge.level), edge.crossing ? '#f1bb72' : palette[edge.type] ?? '#63d7be', direction)
       })
     }
     if (refit && !(refit === 'update' && exploring))

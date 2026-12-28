@@ -129,6 +129,46 @@ for (const width of [390, 1280])
     await page.getByText('Open profile').last().click()
     await expect(page.locator('dialog')).toContainText('002')
   })
+test('Cards explain applied filters, open matching profiles and show comparisons', async ({ page }) => {
+  const search = await open(page)
+  await page.evaluate(() => {
+    const [first, second, third] = fixtureSnapshot.people
+    directory.receive({
+      ...fixtureSnapshot, revision: '2',
+      people: [
+        { ...first, class_name: '51', gender: 'female', nicknames: ['Fictional Reef'] },
+        { ...second, class_name: '51', gender: 'male', nicknames: ['Fictional Reef'] },
+        { ...third, class_name: '61', country: 'Thailand' },
+      ],
+    })
+  })
+  const results = page.locator('#results')
+
+  await search.fill('female AND class 51')
+  await expect(results.getByText('1 person found')).toBeVisible()
+  await results.getByRole('button', { name: 'Remove filter female' }).click()
+  await expect(search).toHaveValue('class 51')
+  await expect(results.getByText('2 people found')).toBeVisible()
+  await results.getByRole('button', { name: /Alex.*2025/ }).click()
+  await expect(page.getByRole('dialog')).toContainText('002')
+  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click()
+
+  await search.fill('Fictional Reef')
+  await expect(results.getByText(/Several profiles match/)).toBeVisible()
+  await expect(results.getByRole('button', { name: /001/ })).toBeVisible()
+  await expect(results.getByRole('button', { name: /002/ })).toBeVisible()
+
+  await search.fill('compare class 51 and class 61')
+  const table = results.getByRole('table')
+  await expect(table.getByRole('columnheader', { name: 'Class 51' })).toBeVisible()
+  await expect(table.getByRole('row', { name: /Gender · female/ })).toContainText('1 (50.0%)')
+
+  await search.fill('class 51 AND Thai')
+  await expect(results.getByText(/No matching people/)).toBeVisible()
+  await search.fill('where did people live last year')
+  await expect(results.getByText(/could not interpret/)).toBeVisible()
+})
+
 test('unsafe commands cannot preview, ID disambiguates and note append stays separate', async ({
   page,
 }) => {

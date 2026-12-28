@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js'
+import { dailyExpiry, dailyLogin } from '../scripts/daily-login.mjs'
 
 const invalidSession = 'Sign in again to continue.'
 const cookies = (req) => Object.fromEntries((req.headers.cookie ?? '').split(';').map(part => {
@@ -92,8 +93,17 @@ export default async function session(req, res) {
       return reply(res, 200, {})
     }
 
-    let result
-    if (input.action === 'login') {
+    const usernameMode = process.env.VITE_CIRCLE_DAILY_LOGIN !== 'false'
+    let result, dailyExpiresAt
+    if (input.action === 'login' && usernameMode) {
+      const login = await dailyLogin({
+        username: input.username, password: input.password, url: VITE_SUPABASE_URL,
+        key: VITE_SUPABASE_PUBLISHABLE_KEY, secret: process.env.CIRCLE_SUPABASE_ADMIN_KEY, auth,
+      })
+      if (!login.result) return reply(res, login.status, { error: login.message })
+      result = login.result
+      dailyExpiresAt = login.expires
+    } else if (input.action === 'login') {
       const { email, password } = input
       if (typeof email !== 'string' || email.length > 254 || !/^[^\s@]+@[^\s@]+$/.test(email) ||
           typeof password !== 'string' || !password || password.length > 256) {
@@ -119,10 +129,24 @@ export default async function session(req, res) {
       if (input.action === 'refresh') writeCookie('', 0)
       return reply(res, 401, { error: input.action === 'login' ? 'Email or password was not accepted.' : invalidSession })
     }
-    writeCookie(data.session.refresh_token, 60 * 60 * 12)
+    if (usernameMode && input.action === 'refresh') {
+      dailyExpiresAt = await dailyExpiry(VITE_SUPABASE_URL, VITE_SUPABASE_PUBLISHABLE_KEY, data.session.access_token)
+      if (!dailyExpiresAt) {
+        writeCookie('', 0)
+        await auth.signOut({ scope: 'local' }).catch(() => {})
+        return reply(res, 401, { error: invalidSession })
+      }
+    }
+    const seconds = usernameMode ? Math.min(43200, dailyExpiresAt - Math.floor(Date.now() / 1000)) : 43200
+    if (!(seconds > 0)) {
+      writeCookie('', 0)
+      return reply(res, 401, { error: invalidSession })
+    }
+    writeCookie(data.session.refresh_token, seconds)
     return reply(res, 200, {
       accessToken: data.session.access_token,
-      expiresAt: data.session.expires_at,
+      expiresAt: usernameMode ? Math.min(data.session.expires_at, dailyExpiresAt) : data.session.expires_at,
+      ...(usernameMode ? { dailyExpiresAt } : {}),
       userId: data.user.id,
     })
   } catch {

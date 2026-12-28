@@ -1,3 +1,5 @@
+import { labels, normalize } from './social.mjs'
+
 export const palette = {
   Friends: '#58d6ac',
   Dating: '#ff7db3',
@@ -61,7 +63,7 @@ export function matches(p, query) {
   const q = query.trim().toLowerCase()
   return (
     !!q &&
-    [p.name, p.cn, p.sid].some((value) => value.toLowerCase().includes(q))
+    [p.name, p.cn, p.sid, ...labels(p.nicknames)].some((value) => normalize(value).includes(q))
   )
 }
 

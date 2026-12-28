@@ -4,7 +4,7 @@ import { createServer as createVite, loadEnv } from 'vite'
 import session from '../api/session.mjs'
 
 const env = loadEnv('development', process.cwd(), '')
-for (const key of ['CIRCLE_ORIGIN', 'VITE_SUPABASE_URL', 'VITE_SUPABASE_PUBLISHABLE_KEY']) {
+for (const key of ['CIRCLE_ORIGIN', 'VITE_SUPABASE_URL', 'VITE_SUPABASE_PUBLISHABLE_KEY', 'VITE_CIRCLE_DAILY_LOGIN', 'CIRCLE_SUPABASE_ADMIN_KEY']) {
   if (!process.env[key] && env[key]) process.env[key] = env[key]
 }
 const host = process.env.CIRCLE_HOST ?? '127.0.0.1'

@@ -218,5 +218,5 @@ test('name and nickname collisions offer profile choices and unsupported request
   assert.deepEqual(ids(search('mutual friends of "Cypress Moon" and 008').people), ['c'])
   assert.match(search('roommates of Unknown Name').message, /No profile matches/)
   assert.match(search('where did everyone live last year').message, /could not interpret/)
-  assert.match(profile('Thai students who play fictional volleyball').message, /Unrecognized criteria/)
+  assert.match(profile('Thai students who play fictional volleyball').message, /No recognized criteria.*volleyball/)
 })

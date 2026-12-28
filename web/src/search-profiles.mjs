@@ -385,7 +385,7 @@ function partsOf(text, people, today) {
       .find(country => country && normalize(country) === bare)
     if (knownCountry) return [...parts, compare(rest, 'country', knownCountry, knownCountry)]
     const legacy = legacySearch(rest, people)
-    if (legacy.unknown.length) return [invalid(rest, 'Unrecognized criteria: ' + legacy.unknown.join(', ') + '. See Help for supported searches.')]
+    if (legacy.unknown.length) return [invalid(rest, 'No recognized criteria for “' + legacy.unknown.join(', ') + '”. See Help for supported searches.')]
     if (legacy.terms.length) parts.push(atom(rest, legacy.terms.join(' · '), legacy.test))
   }
   return parts

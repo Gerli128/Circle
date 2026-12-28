@@ -33,8 +33,10 @@ export function structuredSearch(raw, { people, links = [], groups = [], filter,
   const query = text.replace(/[?？!]+$/, '').replace(/(?:\s+please|(?<![A-Z]\.[A-Z])\.)$/i, '')
     .replace(/^(?:(?:please|can you|could you)\s+)+/i, '')
   if (!query) return null
-  const exactText = clean(text.replace(/[?？!]+$/, ''))
-  const exact = exactPeople(people, exactText)
+  const literal = clean(text)
+  const literalMatches = exactPeople(people, literal)
+  const exactText = literalMatches.length ? literal : clean(query)
+  const exact = literalMatches.length ? literalMatches : exactPeople(people, exactText)
   if (exact.length === 1) return null
   if (exact.length > 1) return ambiguous(exactText, exact)
   const today = shanghaiDay(now)
@@ -75,10 +77,12 @@ export function structuredSearch(raw, { people, links = [], groups = [], filter,
       if (Array.isArray(fallback)) return { people: fallback }
       return error(parsed.message ?? 'Use a recognized profile filter. See Help for examples.')
     }
-    return { people: people.filter(parsed.test), chips: parsed.chips?.map(chip => ({
+    const offset = query.lastIndexOf(text)
+    const before = query.slice(0, offset)
+    const after = query.slice(offset + text.length)
+    return { people: people.filter(parsed.test), chips: offset < 0 ? undefined : parsed.chips?.map(chip => ({
       label: chip.label,
-      query: chip.query ? query.replace(text, chip.query)
-        : query.replace(text, replacement).trim().replace(/\s+(?:of|for|in)$/, ''),
+      query: (before + (chip.query || replacement) + after).trim().replace(/\s+(?:of|for|in)$/, ''),
     })) }
   }
 

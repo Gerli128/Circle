@@ -1,6 +1,7 @@
 import { mountNetwork } from './network.mjs'
 import { help } from './help.mjs'
-import { filterProfileWords, floorFromRoom, structuredSearch, takeFloorCriteria } from './search.mjs'
+import { isCohortComparison, structuredSearch } from './search.mjs'
+import { profileSearch } from './search-profiles.mjs'
 import { closeness, derivedConnections, derivedTypes, isFriendship, labels, normalize, pairKey } from './social.mjs'
 import { validateRows, exactPeople, clipboardRows } from './validation.mjs'
 import {
@@ -626,74 +627,6 @@ export function mountDirectory({
     groupFocus = ''
     home()
   }
-  const words = (s) =>
-    String(s ?? '')
-      .normalize('NFKC')
-      .toLowerCase()
-      .replace(/[^\p{L}\p{N}]+/gu, ' ')
-      .trim()
-  const tokens = (s) => words(s).split(' ').filter(Boolean)
-  const months =
-    'january february march april may june july august september october november december'.split(
-      ' ',
-    )
-  const fillers = new Set(
-    'a an the who what which is are was were be been people person persons ppl student students in on at of to from with for and that those show find me please list all born birthday birthdays takes take taking studies studying study reads doing doing currently have has anyone there are living live enrolled whose room number name whose can you tell about compare versus vs'.split(
-      ' ',
-    ),
-  )
-  const majorGroups = [
-    [
-      'ee',
-      'electrical engineering',
-      'electronic engineering',
-      'electronics engineering',
-      'electrical and electronic engineering',
-      'electrical and electronics engineering',
-      '电子工程',
-      '电机工程',
-    ],
-    ['me', 'mech eng', 'mechanical eng', 'mechanical engineering', '机械工程'],
-    ['ce', 'civil eng', 'civil engineering', '土木工程'],
-    [
-      'cs',
-      'computer science',
-      'computer science and technology',
-      '计算机科学与技术',
-    ],
-    ['ds', 'data science', '数据科学'],
-  ]
-  const genderGroups = [
-    ['female', 'females', 'f', 'woman', 'women', 'girl', 'girls', '女'],
-    ['male', 'males', 'm', 'man', 'men', 'boy', 'boys', '男'],
-  ]
-  function editDistance(a, b) {
-    let d = Array.from({ length: a.length + 1 }, (_, i) => [i])
-    for (let j = 0; j <= b.length; j++) d[0][j] = j
-    for (let i = 1; i <= a.length; i++)
-      for (let j = 1; j <= b.length; j++) {
-        d[i][j] = Math.min(
-          d[i - 1][j] + 1,
-          d[i][j - 1] + 1,
-          d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1),
-        )
-        if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1])
-          d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1)
-      }
-    return d[a.length][b.length]
-  }
-  function monthIndex(t) {
-    let n = months.findIndex(
-      (m) =>
-        m === t || m.slice(0, 3) === t || (t === 'sept' && m === 'september'),
-    )
-    if (n >= 0) return n
-    if (t.length < 4 || t.length > 10) return -1
-    let close = months
-      .map((m, i) => [i, editDistance(t, m)])
-      .filter((x) => x[1] <= 1)
-    return close.length === 1 ? close[0][0] : -1
-  }
   function relationFilter(query) {
     const match = /^(roommates?|friends?|connected|dating|classmates?|partners?)\s+(?:(?:of|with|to|is)\s+)?(.+)/i.exec(query)
     if (!match) return null
@@ -717,193 +650,9 @@ export function mountDirectory({
     const exact = exactPeople(people, raw)
     if (exact.length)
       return { test: (p) => exact.includes(p), terms: [raw.trim()] }
-    if (!words(raw)) return { test: () => false, terms: [] }
     const relation = relationFilter(raw.trim())
     if (relation) return { ...relation, terms: [raw.trim()] }
-    const criteria = [],
-      terms = []
-    // Consume labelled values before token matching so numbers cannot cross fields.
-    const floorCriteria = takeFloorCriteria(raw)
-    if (floorCriteria.floor !== undefined) {
-      criteria.push(p => floorFromRoom(p.room) === floorCriteria.floor)
-      terms.push('Floor ' + floorCriteria.floor)
-    }
-    const rest = filterProfileWords(floorCriteria.rest)
-      .replace(/\bfrom\s+(\d{4})\b/gi, 'year $1')
-      .replace(/\broom number\s+/gi, 'room ')
-      .replace(/\bbirthday (?:in|on)\s+/gi, 'birthday ')
-      .replace(/\bmissing birthdays?\b/gi, () => {
-        criteria.push((p) => !p.birthday)
-        terms.push('Missing birthdays')
-        return ' '
-      })
-      .replace(
-        /\b(student id|school year|room|birthday|year|id|class|country|major|track|name|gender|nickname|alias)(?:\s*:\s*|\s+)("([^"]+)"|[^\s,]+)/gi,
-        (full, label, value, quoted) => {
-          const key = aliases[norm(label)],
-            term = quoted ?? value
-          if (
-            !full.includes(':') &&
-            !['room', 'year', 'sid', 'group', 'birthday'].includes(key)
-          )
-            return full
-          const month = key === 'birthday' ? monthIndex(norm(term)) : -1
-          criteria.push((p) => {
-            if (key === 'sid') return p.sid === term
-            if (key === 'room' && /^\d+$/.test(term))
-              return tokens(p.room).includes(term)
-            if (month >= 0)
-              return Number(p.birthday.split('-')[0]) === month + 1
-            if (key === 'name')
-              return [p.name, p.cn, ...labels(p.nicknames)].some((v) => normalize(v) === normalize(term))
-            if (key === 'nicknames') return labels(p.nicknames).some(value => normalize(value) === normalize(term))
-            if (['major', 'track', 'gender'].includes(key)) {
-              const groups = key === 'gender' ? genderGroups : majorGroups
-              if (
-                groups.some(
-                  (group) =>
-                    group.includes(words(term)) &&
-                    group.includes(words(p[key])),
-                )
-              )
-                return true
-            }
-            return norm(p[key]) === norm(term)
-          })
-          terms.push(full)
-          return ' '
-        },
-      )
-    const dict = new Map()
-    function register(key, persons) {
-      if (!key || fillers.has(key)) return
-      if (!dict.has(key)) dict.set(key, new Set())
-      for (const p of persons) dict.get(key).add(p.id)
-    }
-    for (const p of people) {
-      for (const alias of labels(p.nicknames)) {
-        register(words(alias), [p])
-        for (const word of tokens(alias)) register(word, [p])
-      }
-      for (const k of [
-        'name',
-        'cn',
-        'country',
-        'year',
-        'gender',
-        'room',
-        'major',
-        'group',
-        'track',
-        'domestic',
-      ]) {
-        const value = words(p[k])
-        if (!value) continue
-        if (value.split(' ').length <= 8) register(value, [p])
-        for (const word of tokens(value)) register(word, [p])
-      }
-    }
-    // Known categories must filter even if nobody currently matches.
-    for (const group of majorGroups) {
-      const ids = new Set(
-        people
-          .filter((p) =>
-            [p.major, p.track].some((v) =>
-              group.some(
-                (alias) =>
-                  words(v) === alias ||
-                  (alias.includes(' ') &&
-                    (' ' + words(v) + ' ').includes(' ' + alias + ' ')),
-              ),
-            ),
-          )
-          .map((p) => p.id),
-      )
-      for (const alias of group) dict.set(alias, ids)
-    }
-    for (const group of genderGroups) {
-      const ids = new Set(
-        people.filter((p) => group.includes(words(p.gender))).map((p) => p.id),
-      )
-      for (const alias of group) dict.set(alias, ids)
-    }
-    const byStudentId = new Map(
-      people.filter((p) => p.sid).map((p) => [p.sid, p]),
-    )
-    // Resolve whole ID strings before word normalization strips punctuation or case.
-    const ts = tokens(
-      rest.replace(/[^\s,]+/g, (part) => {
-        const match = byStudentId.get(part)
-        if (!match) return part
-        criteria.push((p) => p === match)
-        terms.push(part)
-        return ' '
-      }),
-    )
-    const schoolYears = new Set(people.map((p) => p.year))
-    const unknown = []
-    for (let i = 0; i < ts.length;) {
-      const t = ts[i]
-      if (fillers.has(t)) {
-        i++
-        continue
-      }
-      let found = false
-      for (let n = Math.min(8, ts.length - i); n >= 2; n--) {
-        const key = ts.slice(i, i + n).join(' ')
-        if (dict.has(key)) {
-          let ids = dict.get(key)
-          criteria.push((p) => ids.has(p.id))
-          terms.push(key)
-          i += n
-          found = true
-          break
-        }
-      }
-      if (found) continue
-      if (/^\d+$/.test(t)) {
-        criteria.push((p) =>
-          t.length === 4 && schoolYears.has(t)
-            ? p.year === t
-            : tokens(p.room).includes(t) || p.group === t,
-        )
-        terms.push(t)
-        i++
-        continue
-      }
-      const m = monthIndex(t)
-      if (m >= 0) {
-        criteria.push((p) => Number(p.birthday?.split('-')[0]) === m + 1)
-        terms.push(months[m])
-        i++
-        continue
-      }
-      if (dict.has(t)) {
-        let ids = dict.get(t)
-        criteria.push((p) => ids.has(p.id))
-        terms.push(t)
-        i++
-        continue
-      }
-      // Prefix matching for live typing; avoid incidental two-letter substring matches.
-      if (t.length >= 3 && i === ts.length - 1 && !/^[0-9]+$/.test(t)) {
-        let ids = new Set()
-        for (const [key, values] of dict)
-          if (key.startsWith(t)) for (const id of values) ids.add(id)
-        if (ids.size) {
-          criteria.push((p) => ids.has(p.id))
-          terms.push(t)
-          i++
-          continue
-        }
-      }
-      unknown.push(t)
-      i++
-    }
-    return {
-      test: (p) => !unknown.length && criteria.length > 0 && criteria.every((fn) => fn(p)),
-      terms, unknown,
-    }
+    return profileSearch(raw, people)
   }
   const collator = new Intl.Collator(undefined, { numeric: true })
   function match(search = makeSearch(query)) {
@@ -922,7 +671,7 @@ export function mountDirectory({
       )
   }
   function compareMode() {
-    return /^\/?compare(?:\s|$)/i.test(query.trim())
+    return /^\/?compare(?:\s|$)/i.test(query.trim()) && !isCohortComparison(query)
   }
   let selections = ['', '', '']
   function compareResults() {
@@ -1058,6 +807,24 @@ export function mountDirectory({
         p.room ? 'Room ' + p.room : ''].filter(Boolean).join(' · ')) + '</small></span></button>'
     ).join('') + '</div>'
   }
+  function renderSearchChips(chips) {
+    if (!chips?.length) return ''
+    return '<div class="search-chips" role="group" aria-label="Applied search filters">' + chips.map(chip =>
+      '<button type=button data-action=removeSearchFilter data-query="' + esc(chip.query) +
+      '" aria-label="Remove filter ' + esc(chip.label) + '">' + esc(chip.label) +
+      ' <span aria-hidden=true>×</span></button>'
+    ).join('') + '</div>'
+  }
+  function renderSearchTable(table) {
+    if (!table?.rows.length) return ''
+    return '<div class="scroll search-table"><table><thead><tr>' + table.headers.map(label =>
+      '<th scope=col>' + esc(label) + '</th>'
+    ).join('') + '</tr></thead><tbody>' + table.rows.map(row =>
+      '<tr><th scope=row>' + esc(row[0]) + '</th>' + row.slice(1).map(value =>
+        '<td>' + esc(value) + '</td>'
+      ).join('') + '</tr>'
+    ).join('') + '</tbody></table></div>'
+  }
   function renderAnswer(answer) {
     const groupButtons = [answer.group, ...(answer.groups ?? [])].filter(Boolean).map(group =>
       '<button data-action=groupFocus data-id="' + esc(group.id) + '">' + esc(group.name) + '</button>'
@@ -1070,20 +837,13 @@ export function mountDirectory({
       '</button> <span>' + esc(closeness[+link.level - 1]) + '</span> <button data-action=profile data-id="' +
       esc(link.b) + '">' + esc(displayName(person(link.b))) + '</button></li>'
     ).join('') + '</ul>' : ''
-    return '<div class=card-detail><p>' + esc(answer.message) + '</p>' + groupButtons + counts + connections + '</div>' +
+    return '<div class=card-detail><p>' + esc(answer.message) + '</p>' + renderSearchChips(answer.chips) +
+      groupButtons + counts + renderSearchTable(answer.table) + connections + '</div>' +
       (answer.people?.length ? resultRows(answer.people, answer.details) : answer.people && !groupButtons
         ? '<p class=empty-hint>No matching profiles.</p>' : '')
   }
   function draw() {
-    const search =
-      ['Help', 'Network'].includes(view) ||
-      draft ||
-      (view === 'Cards' && (commandMode() || compareMode() || !query.trim()))
-        ? null
-        : makeSearch(query)
-    const list = search ? match(search) : [],
-      keys = Object.keys(fields),
-      root = $('results')
+    const root = $('results')
     if (!root) return
     root.oninput = root.onpaste = root.onkeydown = null
     if (view === 'Help') {
@@ -1107,14 +867,16 @@ export function mountDirectory({
       const answer = structuredSearch(query, {
         people, links, groups,
         filter(criteria) {
-          const profileSearch = makeSearch(criteria)
-          return profileSearch.terms.length && !profileSearch.unknown?.length ? match(profileSearch) : null
+          const relation = relationFilter(criteria)
+          return relation && !relation.message ? match(relation) : null
         },
       })
       if (answer) {
         root.innerHTML = renderAnswer(answer)
         return
       }
+      const search = makeSearch(query)
+      const list = match(search)
       if (search.message) {
         root.innerHTML = '<p class=empty-hint>' + esc(search.message) + '</p>'
         return
@@ -1124,7 +886,7 @@ export function mountDirectory({
           '<p class=empty-hint>No recognized criteria. Try room 253, Japan 2026 or birthday November.</p>'
         return
       }
-      const direct = exactPeople(list, query)
+      const direct = exactPeople(list, query.trim().replace(/^[“"]|[”"]$/g, ''))
       if (direct.length === 1) {
         let p = direct[0]
         root.innerHTML =
@@ -1158,7 +920,7 @@ export function mountDirectory({
           '</div></div>'
         return
       }
-      root.innerHTML =
+      root.innerHTML = renderSearchChips(search.chips) +
         (!list.length
           ? '<p class=empty-hint>No matching people. Try a name, room, birthday month, or profile field.</p>'
           : '') +
@@ -1170,6 +932,8 @@ export function mountDirectory({
       return
     }
     if (view === 'Table') {
+      const list = draft ? [] : match()
+      const keys = Object.keys(fields)
       if ($('filterCount')) {
         $('filterCount').textContent =
           Object.values(filters).filter(Boolean).length || ''
@@ -1707,6 +1471,12 @@ export function mountDirectory({
     edge: (element) => edge(element.dataset.id),
     connect: (element) => edge(null, element.dataset.id),
     close: () => modal.close(),
+    removeSearchFilter: element => {
+      const input = $('q')
+      input.value = element.dataset.query
+      commandInput()
+      input.focus()
+    },
     clearFilters: () => {
       offset = 0
       filters = {}

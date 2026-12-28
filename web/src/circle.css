@@ -1091,3 +1091,9 @@ dialog .fields {
 }
 .signin-help { max-width: min(380px, 92vw); margin: 16px auto; color: #aab8bc; font-size: .88rem; }
 #gate p { color: #aab8bc; line-height: 1.5; }
+
+.search-chips { display: flex; flex-wrap: wrap; gap: .4rem; margin: .5rem 0; }
+.search-chips button { padding: .25rem .6rem; }
+.search-chips span { margin-inline-start: .25rem; }
+.search-table th, .search-table td { text-align: start; }
+.search-table tbody th { white-space: normal; }

@@ -7,17 +7,48 @@ export const help = `
     </nav>
     <section id="help-search">
       <h2>Search and compare</h2>
-      <p>Use the search bar at the bottom of Cards. Search by name, nickname, Chinese name or student ID. Separate conditions with spaces to require all of them. Use quotes around multiword field values.</p>
+      <p>Use the search bar in Cards. Enter a name, nickname, Chinese name or exact student ID. If several profiles match, choose one from the results or enter a unique student ID. Click a search result to open the profile. Click × on an applied filter to remove it.</p>
+      <h3>Profile filters</h3>
       <ul>
-        <li><code>Japanese students from 2025</code> or <code>country:Japan year:2025</code></li>
-        <li><code>Females taking Mechanical Engineering</code> or <code>gender:female major:"Mechanical Engineering"</code></li>
-        <li><code>People born in March</code>, <code>room 253</code>, <code>second floor</code>, <code>class 61</code> or <code>missing birthdays</code></li>
-        <li><code>How many days until Alex's birthday?</code>, <code>birthdays in the next 30 days</code>, <code>who is the oldest</code>, <code>younger than Alex</code> or <code>age difference between Alex and Sam</code></li>
-        <li><code>sort females by age</code>, <code>order Japanese students by student ID</code>, <code>count students by country</code> or <code>gender distribution of class 51</code></li>
-        <li><code>roommates of Alex</code>, <code>Alex's close friends</code>, <code>mutual friends of Alex and Sam</code>, <code>people connected to both Alex and Sam</code>, <code>Alex's friendship group</code> or <code>connections between Chess Club and Suggested group 1</code></li>
+        <li><code>male students in class 51</code>, <code>Japanese students from 2025</code> or <code>country:Japan year:2025</code></li>
+        <li><code>female students living on the second floor</code>, <code>Thai students born in March</code> or <code>students in class 61 aged over 20</code></li>
+        <li><code>female students taking Computer Science</code> or <code>gender:female major:"Computer Science"</code></li>
+        <li><code>people without recorded birthdays</code>, <code>people without Chinese names</code>, <code>people with no nicknames</code> or <code>people without a complete birth date</code></li>
+        <li><code>Japanese OR Thai AND class 61</code> or <code>female AND NOT Japanese</code></li>
       </ul>
-      <p>Age comparisons use complete birth dates. Birthday countdowns use the Shanghai calendar and include today. For February 29, the next birthday is the next February 29. Floor searches infer the floor from the last three or four digits in the room, such as A-253 on floor 2.</p>
-      <p>Enter <code>compare Alex and Sam</code> or <code>compare Alex, Sam and Emma</code> for side-by-side cards with differences highlighted. Enter <code>/compare</code> to choose profiles. Use a unique name or the exact student ID if a name matches several people.</p>
+      <p>Space-separated filters act like AND. AND is evaluated before OR. Use NOT with one filter at a time and quotes around multiword field values. Negating a field such as country matches a different recorded value. To find missing values, use a missing-information filter.</p>
+      <h3>Rooms and floors</h3>
+      <ul>
+        <li><code>room 201</code>, <code>second floor</code>, <code>roommates of Alex</code> or <code>sort by room number</code></li>
+        <li><code>count residents in room 201</code>, <code>count residents by room</code>, <code>count residents by floor</code> or <code>unoccupied rooms on the second floor</code></li>
+      </ul>
+      <p>The room inventory covers 01 through 24 on floors 1 through 6. Roommate and inventory searches use the number for those rooms and ignore building prefixes. Older room labels such as A-253 are searchable and count toward floor 2. Roommate searches use the full legacy label for such rooms. The occupancy report lists rooms with no recorded residents and reports how many profiles lack an inventory room.</p>
+      <h3>Birthdays and ages</h3>
+      <ul>
+        <li><code>how many days until Alex's birthday?</code>, <code>birthdays today</code>, <code>birthdays tomorrow</code>, <code>birthdays this week</code>, <code>birthdays this month</code>, <code>birthdays next month</code> or <code>birthdays in the next 30 days</code></li>
+        <li><code>sort profiles by upcoming birthday</code>, <code>count birthdays by month</code> or <code>month with the most birthdays</code></li>
+        <li><code>birthdays between 12-20 and 03-02</code> for an annual range, or <code>birthdays between 2027-12-20 and 2028-03-02</code> for calendar occurrences</li>
+        <li><code>average age overall</code>, <code>average age of class 61</code>, <code>average age by class</code> or <code>average age by country</code></li>
+        <li><code>students between ages 20 and 22</code>, <code>people aged 19–20</code>, <code>who is the oldest</code>, <code>oldest in class 51</code>, <code>youngest among Japanese students</code>, <code>younger than Alex</code> or <code>age difference between Alex and Sam</code></li>
+      </ul>
+      <p>Dates use the Asia/Shanghai calendar. Weeks run Monday through Sunday. Date ranges include both endpoints, and the next N days includes today. February 29 birthdays occur in leap years. For age, a person born on February 29 advances to the next age on March 1 in other years. Age queries use complete, valid birth dates.</p>
+      <h3>Recorded relationships and groups</h3>
+      <ul>
+        <li><code>classmates of Alex</code>, <code>Alex's close friends</code>, <code>mutual friends of Alex and Sam</code>, <code>people connected to both Alex and Sam</code>, <code>Alex's friendship group</code> or <code>connections between Chess Club and Suggested group 1</code></li>
+        <li><code>top 10 most connected people</code>, <code>people with more than 2 connections</code>, <code>people with exactly 2 connections</code>, <code>people with fewer than 2 connections</code>, <code>average number of connections</code> or <code>isolated people with no recorded connections</code></li>
+        <li><code>people with the most mutual friends</code>, <code>people belonging to multiple manual groups</code>, <code>largest manual friend group</code> or <code>largest suggested community</code></li>
+        <li><code>people connecting two communities</code>, <code>people connecting the most communities</code> or <code>people connecting Suggested group 1 and Suggested group 2</code></li>
+      </ul>
+      <p>Connection counts use distinct recorded profile pairs. Room and class matches do not create friendship records. Mutual-friend rankings show the pairs that share the most recorded friends. Community bridge searches count a person's own suggested community and the distinct suggested communities reached by direct recorded ties. Manual groups can overlap. Missing records do not establish whether people know each other.</p>
+      <h3>Counts, comparisons and ordering</h3>
+      <ul>
+        <li><code>count students by country</code>, <code>count students by gender</code>, <code>count students by year</code>, <code>count students by class</code>, <code>count students by major</code> or <code>count students by floor</code></li>
+        <li><code>how many students are from Japan</code>, <code>gender distribution of class 51</code>, <code>most common country</code> or <code>least common major</code></li>
+        <li><code>compare class 51 and class 61</code> or <code>compare countries Japan and Thailand</code></li>
+        <li><code>compare average ages of countries Japan and Thailand</code>, <code>compare gender distributions of class 51 and class 61</code>, <code>compare connection counts of class 51 and class 61</code> or <code>compare community membership of class 51 and class 61</code></li>
+        <li><code>sort females by age</code>, <code>sort profiles by name</code> or <code>order Japanese students by student ID</code></li>
+      </ul>
+      <p>For side-by-side profile cards, enter <code>compare Alex and Sam</code> or <code>compare Alex, Sam and Emma</code>. Enter <code>/compare</code> to choose profiles.</p>
     </section>
     <section id="help-profiles">
       <h2>Add or update profiles</h2>

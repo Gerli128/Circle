@@ -14,13 +14,13 @@ Use a protected Vercel Preview with a dedicated, disposable Supabase project and
    supabase db push --linked --dry-run
    ```
 
-   If migration `00600` is already applied, expect [00700](../supabase/migrations/20261120000700_circle_dynamic_daily_login_accounts.sql) and [00800](../supabase/migrations/20261120000800_circle_daily_login_roster.sql). If `00700` is already applied, only `00800` is pending. A Phase 3 project also needs migrations `00400` through `00600`. Investigate any unexpected history before proceeding.
-3. Run the checks below in the target project's SQL Editor. Record the existing `li-jc26` UUID privately and check it again after applying the migration. For an existing daily-login deployment, use a maintenance window with daily login disabled at both layers while swapping the database and Vercel versions. The migration replaces the three-argument session-grant RPC with a four-argument RPC.
+   If migration `00600` is already applied, expect [00700](../supabase/migrations/20261120000700_circle_dynamic_daily_login_accounts.sql), [00800](../supabase/migrations/20261120000800_circle_daily_login_roster.sql), and [00900](../supabase/migrations/20261120000900_circle_session_revocation.sql). If `00800` is already applied, only `00900` is pending. A Phase 3 project also needs migrations `00400` through `00600`. Investigate any unexpected history before proceeding.
+3. Run the checks below in the target project's SQL Editor. Record the existing `li-jc26` UUID privately and check it again after applying the migration. Use a maintenance window for the database and app switch. Restrict traffic until the matching app is live. If the previous release has daily login enabled, keep the legacy directory closed to traffic until `00900` establishes its session cutoff. The migration retires the old session-grant RPC and makes every existing Circle session require a fresh sign-in, including legacy email sessions.
 4. After reviewing the dry run, run `supabase db push --linked` to execute the pending migration SQL and record its version. Deploy the matching Vercel build with `VITE_CIRCLE_DAILY_LOGIN=false`. For upgrades from Phase 3, pause directory edits during the database and application switch because the relationship model changes.
 
 ### SQL to verify the deployed database
 
-Run these as a Supabase database administrator. On a project that predates migration `00500`, run the first block after the initial migrations create the daily-login tables.
+Run these as a Supabase database administrator. On a project that predates migration `00500`, run the inventory queries after the daily-login tables exist. Query `sessions_valid_after` only after migration `00900`.
 
 ```sql
 select username, user_id
@@ -39,15 +39,18 @@ from circle_private.daily_login_settings
 where singleton;
 ```
 
-After migration `00700`, verify the service-only RPC permissions. Expect `service_can_check` and `service_can_grant` to be true, both `member_can_*` values to be false, and `old_grant` to be null.
+After migration `00900`, verify the service-only RPC permissions. Expect `service_can_check` and `service_can_grant` to be true, both `member_can_*` values to be false, and both old grant signatures to be absent.
 
 ```sql
 select
   has_function_privilege('service_role', 'public.circle_check_daily_login(text,text)', 'EXECUTE') as service_can_check,
-  has_function_privilege('service_role', 'public.circle_grant_daily_session(uuid,uuid,date,text)', 'EXECUTE') as service_can_grant,
+  has_function_privilege('service_role', 'public.circle_grant_daily_session(uuid,uuid,text,timestamptz)', 'EXECUTE') as service_can_grant,
   has_function_privilege('authenticated', 'public.circle_check_daily_login(text,text)', 'EXECUTE') as member_can_check,
-  has_function_privilege('authenticated', 'public.circle_grant_daily_session(uuid,uuid,date,text)', 'EXECUTE') as member_can_grant,
-  to_regprocedure('public.circle_grant_daily_session(uuid,uuid,date)') as old_grant;
+  has_function_privilege('authenticated', 'public.circle_grant_daily_session(uuid,uuid,text,timestamptz)', 'EXECUTE') as member_can_grant,
+  to_regprocedure('public.circle_grant_daily_session(uuid,uuid,date)') as old_grant,
+  to_regprocedure('public.circle_grant_daily_session(uuid,uuid,date,text)') as old_username_grant;
+
+select enabled, sessions_valid_after from circle_private.daily_login_settings where singleton;
 ```
 
 Confirm that existing mappings and roles match the pre-deploy inventory. Keep the email provider, refresh rotation, existing five-minute JWT expiry and private photo bucket. Keep public registration and anonymous and phone sign-in disabled. For a Phase 3 upgrade, also spot-check a profile, its notes, photos and the Network.
@@ -87,7 +90,7 @@ where a.username = 'sample-username'
 returning a.username, a.user_id;
 ```
 
-**Remove a mapping.** This immediately ends new daily sign-ins and existing Circle daily session grants for that user.
+**Remove a mapping.** This immediately ends new daily sign-ins and revokes all existing Circle sessions for that user. An active member can use a fresh personal sign-in if the environment later returns to legacy email mode.
 
 ```sql
 delete from circle_private.daily_login_accounts
@@ -110,18 +113,33 @@ Scope these variables to the intended Vercel environment or Preview branch. Use 
 
 Keep Node 24, `npm run build`, output directory `dist`, and Vercel Deployment Protection. If using a custom Supabase domain, update the CSP's HTTPS and WebSocket entries in [vercel.json](../vercel.json). With both daily-login flags off, test legacy email login and the directory with fictional accounts before a Preview-only username activation. Confirm that the production environment variables and project remain untouched.
 
+## Username sign-in and account recovery
+
+1. The member enters their approved Circle username, personal Supabase Auth password, and the existing shared Shanghai-date password.
+2. The server checks the shared password through the private verifier and resolves the normalized username to a confirmed, active account. A failed check or personal sign-in consumes an attempt in the existing per-account window.
+3. The server uses Supabase Auth’s password sign-in API with the account’s registered email address. It checks that the resulting session belongs to the mapped UUID. The database rechecks the mapping, account status, session cutoff, and Shanghai date before granting Circle access. A successful grant clears the attempt window and ends at the next Shanghai midnight.
+4. For a forgotten or missing personal password, verify the member’s identity and send a Supabase Auth password-recovery email to the account’s registered, verified address. Use the project’s approved recovery client and allowlist its exact redirect. The member follows the recovery link, sets their own password through Supabase Auth, signs out of the recovery session, and returns to Circle to sign in with both passwords. Rehearse this flow before cutover. If the member has lost access to that inbox, follow the administrator’s identity-verification process before changing Auth access. Keep the existing Auth UUID so the membership and username stay attached. Keep public registration disabled and credentials out of support tickets, email, application logs, and request-body captures.
+
+Personal passwords reuse Circle’s existing Supabase Auth setup and recovery path. Passkeys would require enrollment and recovery changes. Verified email OTP would require delivery, challenge, and expiry handling. The app uses the password flow for username sign-in.
+
 ## Explicit username sign-in cutover
 
 1. Use the approved private eight-character verifier from the private handoff. If it is already installed, the migration preserves it. If a fresh Preview or recovery project has the default rejecting verifier, install the approved SQL through a trusted terminal. Get the project host, port and user from Supabase's **Connect** panel.
 
    ```sh
    psql -X -W -v ON_ERROR_STOP=1 \
-     "host=DB_HOST port=DB_PORT dbname=postgres user=DB_USER sslmode=require" \
+     "host=DB_HOST port=DB_PORT dbname=postgres user=DB_USER sslmode=verify-full sslrootcert=/private/path/approved-ca.pem" \
      -f /private/path/circle-private-daily-verifier.sql
    ```
 
-   Keep the private SQL out of Git, Vercel environment variables, public CI and browser bundles. The automated fixture tests the verifier interface with a fictional password. Verify the installed formula privately using approved correct and incorrect examples for the current Shanghai date.
-2. Verify that the roster contains the intended active, confirmed users and that a Circle administrator can sign in. Test with a third fictional account in Preview and verify the first two users still sign in. Keep Preview data and credentials isolated from production.
+   Keep the private SQL out of Git, Vercel environment variables, public CI and browser bundles. The automated fixture tests the verifier interface with a fictional password. Compare the installed function definition with the approved private version using a checksum computed inside a trusted database session before and after migration. Keep the definition and inputs private. Exercise approved correct and incorrect examples against an isolated, protected environment for the current Shanghai date.
+
+   ```sql
+   select encode(sha256(convert_to(pg_get_functiondef(
+     'circle_private.verify_daily_password(text,date)'::regprocedure
+   ), 'UTF8')), 'hex') as verifier_checksum;
+   ```
+2. Verify the roster and provision a personal credential for every intended user, including administrators. Rehearse with fictional accounts in protected Preview. Verify that a shared password alone, a different account’s personal password, and a direct legacy email session are denied when the daily gate is on. Test sign-in with more than two mappings, username changes, removal and re-addition, disabled and reactivated membership, refresh rejection, and Shanghai expiry. Keep Preview data and credentials isolated from production.
 3. After approval for the target environment, set `VITE_CIRCLE_DAILY_LOGIN=true` and redeploy the matching build. During the cutover, run the following **only** after the verifier, roster, and matching deployment are ready:
 
    ```sql
@@ -131,39 +149,31 @@ Keep Node 24, `npm run build`, output directory `dist`, and Vercel Deployment Pr
    returning enabled;
    ```
 
-4. Verify correct and incorrect logins, an active member without a mapping, administrator changes to a fictional mapping, Shanghai expiry, and a removed user's new login and old session. Confirm a direct Supabase email session cannot read the directory while the daily gate is enabled.
+4. Confirm the deployed frontend and session endpoint agree on the login mode. During the Preview rehearsal, roll back after removing a fictional mapping. Verify that the old access token and refresh cookie are denied and that a fresh email/password sign-in succeeds for an active member.
 
 ## Roll back to legacy email login
 
-During a maintenance window, set `VITE_CIRCLE_DAILY_LOGIN=false` and redeploy the legacy email flow. Disable the database gate in the same window:
+In a maintenance window, keep traffic closed while setting `VITE_CIRCLE_DAILY_LOGIN=false` and deploying the matching legacy email UI. Run the database update as an administrator:
 
 ```sql
-begin;
-
-insert into circle_private.revoked_sessions (session_id)
-select session_id from circle_private.daily_login_sessions
-on conflict do nothing;
-
 update circle_private.daily_login_settings
 set enabled = false
-where singleton
-returning enabled;
-
-commit;
+where singleton and enabled
+returning enabled, sessions_valid_after;
 ```
 
-The revocation step keeps tracked daily sessions from inheriting directory access under the legacy gate after rollback. Review active Auth sessions separately if incident response requires revoking sessions whose daily grants were already removed. Verify email sign-in and the existing optional legacy gate. Rollback leaves roster mappings and migration history in place. The prior application can also serve email login with the flag explicitly off. Keep a schema rollback, if ever needed, in a separate forward migration reviewed together with its matching server version and tested against a backup copy.
+The mode update waits for any in-flight session grant and advances the database cutoff in the same transaction. Circle then rejects every prior Auth session, including sessions whose username or grant was deleted. A zero-row result means the mode is already off. Verify the current setting and cutoff before reopening traffic. Everyone signs in again with their personal Supabase credential and the optional legacy gate, if configured. Existing data, mapping records, and migration history are preserved. Use the app version that understands the new cutoff for rollback. Any schema rollback needs a separate forward migration and a backup-copy rehearsal.
 
 ## Security and session behavior
 
-- The server verifies the normalized username and the existing daily password against the private roster and verifier. The service-only grant rechecks that the same username still maps to the same confirmed, active user and matches a genuine Supabase session. The existing validation, unique constraints, role assignments and directory RLS stay in force.
-- The Vercel server exchanges a Supabase-generated one-time token for an Auth session. Circle directory access and refresh through Circle end at midnight in Shanghai. Supabase's JWT and refresh-token lifetimes are managed separately. The browser receives an in-memory access token and a rotated HttpOnly refresh cookie. The verifier, one-time login token and service credentials stay on the server.
-- Mapping removal deletes the user's Circle daily grants and rate-limit state through existing foreign keys. The Supabase Auth identity and session records survive. Re-adding a mapping requires a new daily sign-in for Circle access. Deactivating membership blocks new daily logins and current Circle access immediately. Reactivating it can restore access on an unexpired grant if the mapping stayed in place. A rename keeps existing grants and rate-limit state and requires the new username for the next sign-in.
-- The original shared eight-character password and its Shanghai calendar dependency apply to every authorized username. A person who learns the password can try it with any known authorized username that day, including an administrator's. A person who learns the formula can compute future values. Keep the roster limited to approved users and retain Vercel Deployment Protection.
+- The server verifies the shared password with the unchanged private verifier, then authenticates the mapped user through Supabase’s personal-password API. A service-only RPC rechecks the mapping, verified identity, and cutoff before granting Circle access. The existing validation, unique constraints, role assignments and directory RLS stay in force.
+- Supabase Auth issues the individual Auth session. Circle rejects old sessions at the database boundary even if their Supabase refresh token still exists. Circle directory access and refresh through Circle end at midnight in Shanghai. Supabase's JWT and refresh-token lifetimes are managed separately. The browser receives an in-memory access token and a rotated HttpOnly refresh cookie. The verifier and service credentials stay on the server.
+- Mapping removal deletes the user’s daily grants and rate-limit state and records a durable cutoff for both modes. Disabling and re-enabling membership also advances the cutoff, so old sessions stay revoked. Supabase identities and directory data survive. The browser may keep already-loaded data until its next access check. A rename keeps the UUID, current grants, and rate-limit window.
+- Treat the shared password as a group gate. Each person proves ownership of their own account separately. Keep the roster limited to approved users and retain Vercel Deployment Protection for Preview.
 - Five failed checks consume an account's 15-minute window. A successful session grant clears the window. Failed, unknown and throttled username submissions receive the same credential error. A known username can be deliberately locked out. Supabase's separate Auth service rate limits still apply and can throttle bursts from shared Vercel egress as usage grows.
 
 ## Recovery
 
-The updated backup includes nicknames, manual groups, membership, the relationship archive and username mappings. Install the private verifier SQL separately on the recovery project. If the recovered database had daily sign-in enabled, it rejects sign-in until the verifier is restored.
+The updated backup includes nicknames, manual groups, membership, the relationship archive and username mappings. Install the private verifier SQL separately on the recovery project. The archive omits Auth sessions and per-member cutoffs because restored users always authenticate again. If the archive had daily sign-in enabled, keep recovery traffic closed until the approved verifier, session controls, and matching deployment are ready.
 
 For an archive predating the directory and network update, restore it with the matching Phase 3 checkout in a separate project, verify the restore and apply the remaining migrations there. [Phase 3 recovery guide](recovery.md)

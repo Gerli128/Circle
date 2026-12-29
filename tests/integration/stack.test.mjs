@@ -28,6 +28,7 @@ const personB = randomUUID()
 const note = randomUUID()
 const link = randomUUID()
 const password = 'Fictional-Phase1-only-Test22!'
+const administratorPassword = 'Fictional-Administrator-Only27!'
 let db, revision, photoKey, photoBytes
 const photo = id => `${id}/${randomUUID()}.jpg`
 const options = { auth: { persistSession: false, autoRefreshToken: false } }
@@ -37,16 +38,17 @@ const save = (client, changes, expected = revision) =>
 
 async function provision(role) {
   const email = `fictional-${role}-${randomUUID()}@example.com`
-  const { data, error } = await admin.auth.admin.createUser({ email, password, email_confirm: true })
+  const personalPassword = role === 'administrator' ? administratorPassword : password
+  const { data, error } = await admin.auth.admin.createUser({ email, password: personalPassword, email_confirm: true })
   assert.ifError(error)
   if (role !== 'pending') {
     const result = await admin.from('circle_members').insert({ user_id: data.user.id, role: role === 'other' ? 'editor' : role })
     assert.ifError(result.error)
   }
   const client = createClient(url, key, options)
-  const login = await client.auth.signInWithPassword({ email, password })
+  const login = await client.auth.signInWithPassword({ email, password: personalPassword })
   assert.ifError(login.error)
-  return { client, email, id: data.user.id, token: login.data.session.access_token }
+  return { client, email, personalPassword, id: data.user.id, token: login.data.session.access_token }
 }
 
 async function successfulSave(client, changes) {
@@ -333,18 +335,33 @@ test('username login scales with the private roster and enforces the Shanghai se
     method: 'POST', headers: { Origin: usernameOrigin, 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) },
     body: JSON.stringify(input),
   })
-  const login = (username, password = fixturePassword) => api({ action:'login', username, password })
+  const login = (username, dailyPassword = fixturePassword, personalPassword = password) =>
+    api({ action:'login', username, dailyPassword, password: personalPassword })
   const getCookie = response => response.headers.get('set-cookie').split(';')[0]
   const asMember = token => createClient(url, key, { accessToken: async () => token })
   const manage = (client, user, username) =>
     client.rpc('circle_manage_daily_login_account', { target_user: user.id, new_username: username })
   const check = username => admin.rpc('circle_check_daily_login', { login_name: username, password: fixturePassword })
   const sessionId = token => JSON.parse(Buffer.from(token.split('.')[1], 'base64url')).session_id
-  const grant = (account, token, accessDay, name) => admin.rpc('circle_grant_daily_session', {
-    target_user: account.id, target_session: sessionId(token), access_day: accessDay, login_name: name,
+  const grant = (account, token, checkedAt, name) => admin.rpc('circle_grant_daily_session', {
+    target_user: account.id, target_session: sessionId(token), login_name: name, checked_at: checkedAt,
   })
+  async function personalSession(account) {
+    const auth = createClient(url, key, options).auth
+    const result = await auth.signInWithPassword({ email: account.email, password: account.personalPassword })
+    assert.ifError(result.error)
+    return result.data.session.access_token
+  }
+  async function waitForBlocked(backend) {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const { rows } = await db.query('select exists(select 1 from pg_stat_activity where $1=any(pg_blocking_pids(pid))) as blocked', [backend])
+      if (rows[0].blocked) return
+      await pause(25)
+    }
+    assert.fail('Expected the competing transaction to wait for the authorization lock.')
+  }
   async function signIn(name, account) {
-    const response = await login(name)
+    const response = await login(name, fixturePassword, account.personalPassword)
     assert.equal(response.status, 200, name)
     assert.match(response.headers.get('set-cookie'), /HttpOnly; SameSite=Strict/)
     const data = await response.json()
@@ -394,7 +411,8 @@ test('username login scales with the private roster and enforces the Shanghai se
     assert.equal((await gatedEditor.client.rpc('circle_accounts')).error?.code, 'PT403')
     assert.equal((await manage(gatedEditor.client, editor, null)).error?.code, 'PT403')
     assert.ok((await gatedEditor.client.rpc('circle_grant_daily_session', {
-      target_user: editor.id, target_session: sessionId(gatedEditor.accessToken), access_day: time.rows[0].after, login_name: editorName,
+      target_user: editor.id, target_session: sessionId(gatedEditor.accessToken),
+      login_name: editorName, checked_at: '2026-12-31T16:00:00Z',
     })).error)
 
     // Bootstrap a viewer and administrator as a database operator, as in initial deployment.
@@ -405,6 +423,13 @@ test('username login scales with the private roster and enforces the Shanghai se
     await db.query('insert into circle_private.daily_login_accounts(username,user_id) values ($1,$2)', [administratorName, administrator.id])
     await signIn(editorName, editor)
     await signIn(viewerName, viewer)
+    const sharedOnly = await api({ action:'login', username: administratorName, dailyPassword: fixturePassword })
+    assert.equal(sharedOnly.status, 400)
+    assert.equal(sharedOnly.headers.get('set-cookie'), null)
+    const wrongIdentity = await login(administratorName, fixturePassword, editor.personalPassword)
+    assert.equal(wrongIdentity.status, 401)
+    assert.equal(wrongIdentity.headers.get('set-cookie'), null)
+    assert.deepEqual(await wrongIdentity.json(), rejection)
     const gatedAdmin = await signIn(administratorName, administrator)
 
     assert.equal((await manage(gatedAdmin.client, other, editorName)).error?.code, '23505')
@@ -418,9 +443,10 @@ test('username login scales with the private roster and enforces the Shanghai se
     assert.equal(await count(), 3)
     for (let number = 4; number <= 100; number++) {
       const name = 'fictional-roster-' + number
-      const created = await admin.auth.admin.createUser({ email: name + '@example.com', email_confirm: true })
+      const personalPassword = number === 10 || number === 100 ? `Fictional-Roster-${number}-Password!` : undefined
+      const created = await admin.auth.admin.createUser({ email: name + '@example.com', email_confirm: true, password: personalPassword })
       assert.ifError(created.error)
-      const account = created.data.user
+      const account = { ...created.data.user, personalPassword }
       assert.ifError((await admin.from('circle_members').insert({ user_id: account.id, role: 'viewer' })).error)
       assert.ifError((await manage(gatedAdmin.client, account, name)).error)
       if (number === 10 || number === 100) {
@@ -433,7 +459,7 @@ test('username login scales with the private roster and enforces the Shanghai se
 
     const viewerCheck = await check(viewerName)
     assert.ifError(viewerCheck.error)
-    const accessDay = viewerCheck.data.access_day
+    const checkedAt = viewerCheck.data.checked_at
     const changeViewerStatus = status => gatedAdmin.client.rpc('circle_manage_member', {
       target: viewer.id, new_role: 'viewer', new_status: status,
     })
@@ -441,35 +467,58 @@ test('username login scales with the private roster and enforces the Shanghai se
     assert.equal((await snapshot(gatedViewer.client)).error?.code, 'PT403')
     assert.equal((await manage(gatedAdmin.client, viewer, 'disabled-viewer')).error?.code, 'PT400')
     assert.equal((await login(viewerName)).status, 401)
-    assert.equal((await grant(viewer, viewer.token, accessDay, viewerName)).data, false)
+    assert.equal((await grant(viewer, viewer.token, checkedAt, viewerName)).data, false)
     assert.ifError((await changeViewerStatus('active')).error)
-    const reactivated = await snapshot(gatedViewer.client)
-    assert.ifError(reactivated.error)
-    revision = reactivated.data.revision
+    assert.equal((await snapshot(gatedViewer.client)).error?.code, 'PT403')
+    revision = (await snapshot(gatedAdmin.client)).data.revision
+    const activeViewer = await signIn(viewerName, viewer)
 
     await db.query('update auth.users set email_confirmed_at=null where id=$1', [viewer.id])
     assert.equal((await manage(gatedAdmin.client, viewer, 'unconfirmed-viewer')).error?.code, 'PT400')
     assert.equal((await login(viewerName)).status, 401)
-    assert.equal((await grant(viewer, viewer.token, accessDay, viewerName)).data, false)
+    assert.equal((await grant(viewer, viewer.token, checkedAt, viewerName)).data, false)
     await db.query('update auth.users set email_confirmed_at=now() where id=$1', [viewer.id])
 
     const renamedViewer = 'fictional-renamed-viewer'
+    for (let i = 0; i < 5; i++) assert.equal((await login(viewerName, 'Wrong fictional daily password')).status, 401)
     assert.ifError((await manage(gatedAdmin.client, viewer, renamedViewer)).error)
+    assert.deepEqual((await check(renamedViewer)).data, { limited: true })
+    await db.query("update circle_private.daily_login_attempts set opened_at = now() - interval '15 minutes' where user_id=$1", [viewer.id])
     assert.equal((await login(viewerName)).status, 401)
-    assert.equal((await grant(viewer, viewer.token, accessDay, viewerName)).data, false)
-    assert.ifError((await snapshot(gatedViewer.client)).error)
-    await signIn(renamedViewer, viewer)
-    assert.ifError((await manage(gatedAdmin.client, viewer, null)).error)
+    assert.equal((await grant(viewer, viewer.token, checkedAt, viewerName)).data, false)
+    assert.ifError((await snapshot(activeViewer.client)).error)
+    const beforeRemoval = await signIn(renamedViewer, viewer)
+    const racingCheck = await check(renamedViewer)
+    assert.ifError(racingCheck.error)
+    const racingToken = await personalSession(viewer)
+    const revocation = await connect()
+    let competingGrant
+    try {
+      await revocation.query('begin')
+      const { rows: [holder] } = await revocation.query('select pg_backend_pid() as pid')
+      await revocation.query('delete from circle_private.daily_login_accounts where user_id=$1', [viewer.id])
+      competingGrant = Promise.resolve(grant(viewer, racingToken, racingCheck.data.checked_at, renamedViewer))
+      await waitForBlocked(holder.pid)
+      await revocation.query('commit')
+    } finally {
+      await revocation.end()
+    }
+    const deniedGrant = await competingGrant
+    assert.ifError(deniedGrant.error)
+    assert.equal(deniedGrant.data, false)
+    assert.equal((await snapshot(asMember(racingToken))).error?.code, 'PT403')
     assert.equal(await count(), 99)
     assert.equal((await login(renamedViewer)).status, 401)
-    assert.equal((await grant(viewer, viewer.token, accessDay, renamedViewer)).data, false)
-    assert.equal((await snapshot(gatedViewer.client)).error?.code, 'PT403')
-    assert.deepEqual((await gatedViewer.client.from('people').select('id')).data, [])
-    const removed = await api({ action:'refresh' }, gatedViewer.cookie)
+    assert.equal((await grant(viewer, viewer.token, checkedAt, renamedViewer)).data, false)
+    assert.equal((await snapshot(beforeRemoval.client)).error?.code, 'PT403')
+    assert.deepEqual((await activeViewer.client.from('people').select('id')).data, [])
+    const removed = await api({ action:'refresh' }, activeViewer.cookie)
     assert.equal(removed.status, 401)
     assert.match(removed.headers.get('set-cookie'), /Max-Age=0/)
     assert.ifError((await manage(gatedAdmin.client, viewer, renamedViewer)).error)
-    assert.equal((await snapshot(gatedViewer.client)).error?.code, 'PT403')
+    assert.equal((await snapshot(beforeRemoval.client)).error?.code, 'PT403')
+    const afterReAddToken = await personalSession(viewer)
+    assert.equal((await grant(viewer, afterReAddToken, racingCheck.data.checked_at, renamedViewer)).data, false)
     await signIn(renamedViewer, viewer)
 
     for (let i = 0; i < 5; i++) {
@@ -503,6 +552,41 @@ test('username login scales with the private roster and enforces the Shanghai se
     assert.equal(expired.status, 401)
     assert.match(expired.headers.get('set-cookie'), /Max-Age=0/)
     assert.ifError((await snapshot(gatedAdmin.client)).error)
+
+    // Leave this removed user's Auth session unrefreshed until after switching back to legacy mode.
+    const beforeRollback = await signIn(renamedViewer, viewer)
+    assert.ifError((await manage(gatedAdmin.client, viewer, null)).error)
+    const finalCheck = await check(administratorName)
+    assert.ifError(finalCheck.error)
+    const finalToken = await personalSession(administrator)
+    const issuance = await connect()
+    const rollback = await connect()
+    let changeMode
+    try {
+      await issuance.query('begin')
+      const { rows: [holder] } = await issuance.query('select pg_backend_pid() as pid')
+      const { rows: [issued] } = await issuance.query(
+        'select public.circle_grant_daily_session($1,$2,$3,$4) as granted',
+        [administrator.id, sessionId(finalToken), administratorName, finalCheck.data.checked_at],
+      )
+      assert.equal(issued.granted, true)
+      changeMode = rollback.query('update circle_private.daily_login_settings set enabled=false where singleton')
+      await waitForBlocked(holder.pid)
+      await issuance.query('commit')
+      await changeMode
+    } finally {
+      await issuance.end()
+      await rollback.end()
+    }
+    process.env.VITE_CIRCLE_DAILY_LOGIN = 'false'
+    assert.equal((await snapshot(beforeRemoval.client)).error?.code, 'PT403')
+    assert.equal((await snapshot(beforeRollback.client)).error?.code, 'PT403')
+    assert.equal((await snapshot(asMember(finalToken))).error?.code, 'PT403')
+    assert.equal((await api({ action:'refresh' }, beforeRollback.cookie)).status, 401)
+
+    const legacy = await api({ action:'login', email: viewer.email, password: viewer.personalPassword })
+    assert.equal(legacy.status, 200)
+    assert.ifError((await snapshot(asMember((await legacy.json()).accessToken))).error)
   } finally {
     await new Promise(resolve => server.close(resolve))
     process.env.CIRCLE_ORIGIN = previousOrigin
@@ -513,6 +597,7 @@ test('username login scales with the private roster and enforces the Shanghai se
     await db.query("delete from auth.users where email ~ '^fictional-roster-[0-9]+@example[.]com$'")
     await db.query(`create or replace function circle_private.verify_daily_password(password text, shanghai_day date)
       returns boolean language sql stable set search_path = '' as $$ select false $$`)
+    assert.ifError((await editor.client.auth.signInWithPassword({ email: editor.email, password })).error)
   }
 })
 

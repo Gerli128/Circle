@@ -76,7 +76,7 @@ export const help = `
     </section>
     <section id="help-access">
       <h2>Accounts and access</h2>
-      <p>Circle uses administrator-approved Supabase accounts. Ask an administrator if you need access. When username sign-in is enabled, enter your assigned username and the current Shanghai day’s password. Some deployments use email sign-in with a separate daily prompt. Sign out when using a shared device.</p>
+      <p>Circle uses administrator-approved Supabase accounts. Ask an administrator if you need access. When username sign-in is enabled, enter your assigned username, personal account password, and the current Shanghai day’s shared password. Some deployments use email sign-in with a separate daily prompt. Sign out when using a shared device.</p>
       <p>Viewers can search and browse. Editors can save directory changes. Administrators can manage accounts, see phone numbers, remove profiles and moderate records.</p>
     </section>
   </article>`

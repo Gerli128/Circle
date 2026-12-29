@@ -402,12 +402,17 @@ function App() {
     setNotice('')
     try {
       const key = usernameMode ? 'username' : 'email'
-      setSession(await sessionRequest('login', { [key]: String(input.get(key)), password: String(input.get('password')) }))
+      setSession(await sessionRequest('login', {
+        [key]: String(input.get(key)), password: String(input.get('password')),
+        ...(usernameMode ? { dailyPassword: String(input.get('dailyPassword')) } : {}),
+      }))
       form.reset()
       await checkAccess()
     } catch (error) {
-      const password = form.elements.namedItem('password')
-      if (password instanceof HTMLInputElement) password.value = ''
+      for (const name of ['password', 'dailyPassword']) {
+        const field = form.elements.namedItem(name)
+        if (field instanceof HTMLInputElement) field.value = ''
+      }
       setNotice(error instanceof Error ? error.message : 'Sign-in failed.')
     } finally {
       setBusy(false)
@@ -460,9 +465,10 @@ function App() {
       {!current || (usernameMode && !access?.unlocked) ? <form id="gate" onSubmit={event => void signIn(event)}>
         <h1>Sign in to Circle</h1>
         {usernameMode ? <>
-          <p>Use your approved username and today’s calculated password. Sessions end at midnight in Shanghai.</p>
+          <p>Use your approved username, personal password, and today’s shared password. Sessions end at midnight in Shanghai.</p>
           <label>Username<input name="username" autoComplete="username" autoCapitalize="none" spellCheck={false} required maxLength={32} /></label>
-          <label>Today’s calculated password<input name="password" type="password" autoComplete="current-password" required maxLength={256} /></label>
+          <label>Personal password<input name="password" type="password" autoComplete="current-password" required maxLength={256} /></label>
+          <label>Today’s shared password<input name="dailyPassword" type="password" autoComplete="off" required maxLength={256} /></label>
         </> : <>
           <label>Email<input name="email" type="email" autoComplete="username" required maxLength={254} /></label>
           <label>Password<input name="password" type="password" autoComplete="current-password" required maxLength={256} /></label>
@@ -479,7 +485,7 @@ function App() {
         <button disabled={busy} onClick={() => void checkAccess()}>Check access</button>
       </section>}
       <details className="signin-help"><summary>Sign-in help</summary><p>Circle accounts are approved by an administrator. {usernameMode
-        ? 'Use the daily password for the current Shanghai date. After too many attempts, wait 15 minutes.'
+        ? 'Use your individual Supabase account password and the shared password for the current Shanghai date. Contact your Circle administrator for account recovery. After too many attempts, wait 15 minutes.'
         : 'Use the credentials you were given. If Circle prompts for a daily password, use the current Shanghai date.'}</p></details>
     </main>}
   </>

@@ -37,11 +37,18 @@ jobs:
           supabase start -x studio,imgproxy,logflare,vector,edge-runtime,postgres-meta,supavisor
           mkdir -p "$RUNNER_TEMP/circle-restore/supabase"
           cp supabase/config.toml "$RUNNER_TEMP/circle-restore/supabase/"
-          cp -R supabase/migrations "$RUNNER_TEMP/circle-restore/supabase/"
+          mkdir -p "$RUNNER_TEMP/circle-restore/supabase/migrations"
+          cp supabase/migrations/20261120000[1-6]00_*.sql "$RUNNER_TEMP/circle-restore/supabase/migrations/"
           sed -i 's/project_id = "Circle"/project_id = "circle-restore"/; s/5432\([0-9]\)/5442\1/g' "$RUNNER_TEMP/circle-restore/supabase/config.toml"
           supabase --workdir "$RUNNER_TEMP/circle-restore" start -x studio,imgproxy,logflare,vector,edge-runtime,postgres-meta,supavisor
           supabase status -o json > "$RUNNER_TEMP/circle-source.json"
           supabase --workdir "$RUNNER_TEMP/circle-restore" status -o json > "$RUNNER_TEMP/circle-restore.json"
+      - name: Verify the populated 00600 upgrade
+        run: |
+          export CIRCLE_RESTORE_DATABASE_URL="$(jq -r .DB_URL "$RUNNER_TEMP/circle-restore.json")"
+          node --test tests/integration/upgrade-00600.mjs
+          cp supabase/migrations/*.sql "$RUNNER_TEMP/circle-restore/supabase/migrations/"
+          supabase --workdir "$RUNNER_TEMP/circle-restore" migration up --local
       - name: Run browser and stack tests
         run: |
           source_config="$RUNNER_TEMP/circle-source.json"

@@ -8,11 +8,18 @@ type Session = { accessToken: string; expiresAt: number; userId: string; dailyEx
 type Role = 'administrator' | 'editor' | 'viewer'
 type Access = { role: Role | null; unlocked: boolean }
 type Account = { user_id: string; email: string; role: Role | null; status: 'active' | 'disabled' | null }
+type DailyLoginAccount = {
+  user_id: string
+  email: string | null
+  status: 'active' | 'disabled'
+  username: string | null
+  email_confirmed: boolean
+}
 type Snapshot = { revision: string; people: unknown[]; notes: unknown[]; relationships: unknown[]; groups?: unknown[] }
 
 const url = import.meta.env.VITE_SUPABASE_URL
 const publishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY
-const usernameMode = import.meta.env.VITE_CIRCLE_DAILY_LOGIN !== 'false'
+const usernameMode = import.meta.env.VITE_CIRCLE_DAILY_LOGIN === 'true'
 let session: Session | null = null
 const client = url && publishableKey ? createClient(url, publishableKey, {
   accessToken: async () => session?.accessToken ?? null,
@@ -51,15 +58,32 @@ async function rpc<T>(name: string, args = {}): Promise<T> {
   return data as T
 }
 
-function Accounts({ close }: { close: () => void }) {
+function Accounts({ close, checkAccess }: { close: () => void; checkAccess: () => Promise<boolean> }) {
   const [accounts, setAccounts] = useState<Account[]>([])
   const [notice, setNotice] = useState('Loading accounts…')
+  const [roster, setRoster] = useState<DailyLoginAccount[] | null>(null)
+  const [rosterNotice, setRosterNotice] = useState('Loading daily login accounts…')
+  const [rosterFailed, setRosterFailed] = useState(false)
   const [saving, setSaving] = useState(false)
   const load = useCallback(() => rpc<Account[]>('circle_accounts').then(records => {
     setAccounts(records)
     setNotice('')
   }).catch(error => setNotice(error.message)), [])
-  useEffect(() => { void load() }, [load])
+  const loadRoster = useCallback(async (message = '') => {
+    setRosterFailed(false)
+    try {
+      setRoster(await rpc<DailyLoginAccount[]>('circle_daily_login_roster'))
+      setRosterNotice(message)
+    } catch (error) {
+      setRoster(null)
+      setRosterFailed(true)
+      setRosterNotice(error instanceof Error ? error.message : 'Could not load daily login accounts.')
+    }
+  }, [])
+  useEffect(() => {
+    void load()
+    void loadRoster()
+  }, [load, loadRoster])
 
   async function save(event: FormEvent<HTMLFormElement>, account: Account) {
     event.preventDefault()
@@ -67,10 +91,32 @@ function Accounts({ close }: { close: () => void }) {
     setSaving(true)
     try {
       await rpc('circle_manage_member', { target: account.user_id, new_role: fields.role, new_status: fields.status })
-      await load()
+      await Promise.all([load(), loadRoster()])
       setNotice('Account saved.')
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Account update failed.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function saveUsername(account: DailyLoginAccount, username: string | null) {
+    if (username !== null && !/^[a-z0-9][a-z0-9_.-]{2,31}$/.test(username)) {
+      setRosterNotice('Enter 3–32 lowercase letters, digits, dots, underscores or hyphens. Start with a letter or digit.')
+      return
+    }
+    if (username === account.username) return
+    setSaving(true)
+    setRosterNotice('')
+    try {
+      await rpc('circle_manage_daily_login_account', { target_user: account.user_id, new_username: username })
+      if (username === null && usernameMode && account.user_id === session?.userId && !await checkAccess()) return
+      await loadRoster(username === null ? 'Username removed.' : 'Username saved.')
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Username update failed.'
+      setRosterNotice(error instanceof Error && 'code' in error && error.code === '23505'
+        ? 'That username is already in use.'
+        : message)
     } finally {
       setSaving(false)
     }
@@ -90,6 +136,38 @@ function Accounts({ close }: { close: () => void }) {
       </select></label>
       <button disabled={saving}>Save account</button>
     </form>)}
+    <section className="daily-login-accounts" aria-labelledby="daily-login-heading">
+      <h2 id="daily-login-heading">Daily Login Accounts</h2>
+      <p>Assign a username to a confirmed member with active Circle membership.</p>
+      <p role="status">{rosterNotice}</p>
+      {rosterFailed && <button type="button" disabled={saving} onClick={() => void loadRoster()}>Retry loading accounts</button>}
+      {roster?.length === 0 && <p>No Circle members yet.</p>}
+      {roster?.map(account => {
+        const identity = account.email ?? account.user_id
+        const eligible = account.status === 'active' && account.email_confirmed
+        return <form className="account-row" aria-label={identity} key={account.user_id} onSubmit={event => {
+          event.preventDefault()
+          if (eligible && !saving) void saveUsername(account, String(new FormData(event.currentTarget).get('username') ?? ''))
+        }}>
+          <div className="daily-login-identity">
+            <strong>{identity}</strong>
+            <div>{account.username ? <>Username: <code>{account.username}</code></> : 'No username assigned'}</div>
+            {account.status === 'disabled' && <div>Membership disabled</div>}
+            {!account.email_confirmed && <div>Email unconfirmed</div>}
+          </div>
+          {eligible && <>
+            <label>Username<input name="username" key={account.username ?? ''} defaultValue={account.username ?? ''}
+              autoComplete="off" autoCapitalize="none" spellCheck={false} disabled={saving} /></label>
+            <button disabled={saving}>{account.username ? 'Rename username' : 'Add username'}</button>
+          </>}
+          {account.username && <button type="button" disabled={saving} onClick={() => {
+            if (window.confirm(`Remove ${account.username}? This ends the member’s daily login access.`)) {
+              void saveUsername(account, null)
+            }
+          }}>Remove username</button>}
+        </form>
+      })}
+    </section>
   </main>
 }
 
@@ -324,12 +402,17 @@ function App() {
     setNotice('')
     try {
       const key = usernameMode ? 'username' : 'email'
-      setSession(await sessionRequest('login', { [key]: String(input.get(key)), password: String(input.get('password')) }))
+      setSession(await sessionRequest('login', {
+        [key]: String(input.get(key)), password: String(input.get('password')),
+        ...(usernameMode ? { dailyPassword: String(input.get('dailyPassword')) } : {}),
+      }))
       form.reset()
       await checkAccess()
     } catch (error) {
-      const password = form.elements.namedItem('password')
-      if (password instanceof HTMLInputElement) password.value = ''
+      for (const name of ['password', 'dailyPassword']) {
+        const field = form.elements.namedItem(name)
+        if (field instanceof HTMLInputElement) field.value = ''
+      }
       setNotice(error instanceof Error ? error.message : 'Sign-in failed.')
     } finally {
       setBusy(false)
@@ -376,15 +459,16 @@ function App() {
     </header>
     {notice && <p className="session-notice" role="status">{notice}</p>}
     {current && access?.role && access.unlocked ? (
-      accounts && access.role === 'administrator' ? <Accounts close={() => setAccounts(false)} />
+      accounts && access.role === 'administrator' ? <Accounts close={() => setAccounts(false)} checkAccess={checkAccess} />
         : <Directory role={access.role} userId={current.userId} checkAccess={checkAccess} />
     ) : <main>
       {!current || (usernameMode && !access?.unlocked) ? <form id="gate" onSubmit={event => void signIn(event)}>
         <h1>Sign in to Circle</h1>
         {usernameMode ? <>
-          <p>Use your approved username and today’s calculated password. Sessions end at midnight in Shanghai.</p>
+          <p>Use your approved username, personal password, and today’s shared password. Sessions end at midnight in Shanghai.</p>
           <label>Username<input name="username" autoComplete="username" autoCapitalize="none" spellCheck={false} required maxLength={32} /></label>
-          <label>Today’s calculated password<input name="password" type="password" autoComplete="current-password" required maxLength={256} /></label>
+          <label>Personal password<input name="password" type="password" autoComplete="current-password" required maxLength={256} /></label>
+          <label>Today’s shared password<input name="dailyPassword" type="password" autoComplete="off" required maxLength={256} /></label>
         </> : <>
           <label>Email<input name="email" type="email" autoComplete="username" required maxLength={254} /></label>
           <label>Password<input name="password" type="password" autoComplete="current-password" required maxLength={256} /></label>
@@ -401,7 +485,7 @@ function App() {
         <button disabled={busy} onClick={() => void checkAccess()}>Check access</button>
       </section>}
       <details className="signin-help"><summary>Sign-in help</summary><p>Circle accounts are approved by an administrator. {usernameMode
-        ? 'Use the daily password for the current Shanghai date. After too many attempts, wait 15 minutes.'
+        ? 'Use your individual Supabase account password and the shared password for the current Shanghai date. Contact your Circle administrator for account recovery. After too many attempts, wait 15 minutes.'
         : 'Use the credentials you were given. If Circle prompts for a daily password, use the current Shanghai date.'}</p></details>
     </main>}
   </>

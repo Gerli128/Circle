@@ -4,12 +4,14 @@ import { adminClient, connect } from '../../scripts/operations.mjs'
 
 const password = 'Fictional-Browser-Only-21!'
 
-async function createAccount(admin, role) {
-  const email = `browser-${role}-${randomUUID()}@example.com`
-  const created = await admin.auth.admin.createUser({ email, password, email_confirm: true })
+async function createAccount(admin, role, { status = 'active', confirmed = true } = {}) {
+  const email = `browser-${role ?? 'pending'}-${randomUUID()}@example.com`
+  const created = await admin.auth.admin.createUser({ email, password, email_confirm: confirmed })
   expect(created.error).toBeNull()
-  const assigned = await admin.from('circle_members').insert({ user_id: created.data.user.id, role })
-  expect(assigned.error).toBeNull()
+  if (role) {
+    const assigned = await admin.from('circle_members').insert({ user_id: created.data.user.id, role, status })
+    expect(assigned.error).toBeNull()
+  }
   return { id: created.data.user.id, email }
 }
 
@@ -34,6 +36,7 @@ async function login(page, email) {
     throw new Error('Directory did not open. '+messages.join(' '), { cause: error })
   }
   await expect(page.getByText('Live', { exact: true })).toBeVisible({ timeout: 15000 })
+  return (await response.json()).accessToken
 }
 
 async function saveFrom(page, button) {
@@ -176,9 +179,13 @@ async function disposable(browser, run) {
     pages = []
   const marker = randomUUID().slice(0, 8)
   const ids = ['001', '002', '003'].map((prefix) => prefix + marker)
-  async function member(role) {
-    const account = await createAccount(admin, role)
+  async function provision(role, options) {
+    const account = await createAccount(admin, role, options)
     accounts.push(account)
+    return account
+  }
+  async function member(role) {
+    const account = await provision(role)
     const page = await browser.newPage()
     pages.push(page)
     await login(page, account.email)
@@ -193,7 +200,7 @@ async function disposable(browser, run) {
     ).rows.map((row) => row.name)
   }
   try {
-    await run({ member, ids, marker, db, photos, accounts })
+    await run({ member, provision, ids, marker, db, photos, accounts })
   } finally {
     await Promise.all(pages.map((page) => page.close()))
     try {
@@ -498,5 +505,127 @@ test('aliases, optional tags and overlapping manual groups persist between signe
     } finally {
       await db.query('delete from public.circle_groups where name like $1', ['%' + marker])
     }
+  })
+})
+
+const dailyLoginAccounts = page => page.getByRole('region', { name: 'Daily Login Accounts' })
+const rosterRow = (roster, account) => roster.getByRole('form', { name: account.email, exact: true })
+
+async function submitUsername(row, name, username) {
+  await row.getByLabel('Username', { exact: true }).fill(username)
+  await button(row, name).click()
+}
+
+test('administrators can approve membership, then add, rename and remove a username separately', async ({ browser }) => {
+  await disposable(browser, async ({ member, provision, db, marker }) => {
+    const page = await member('administrator')
+    const existing = await provision('viewer')
+    const pending = await provision(null)
+    await db.query('insert into circle_private.daily_login_accounts (user_id, username) values ($1, $2)',
+      [existing.id, 'li-jc26'])
+
+    await button(page, 'Accounts').click()
+    const roster = dailyLoginAccounts(page)
+    const row = rosterRow(roster, pending)
+    await expect(rosterRow(roster, existing)).toContainText('Username: li-jc26')
+    await expect(row).toHaveCount(0)
+
+    const membership = page.locator('form.account-row').filter({
+      has: page.getByText(pending.email, { exact: true }),
+    }).filter({ has: button(page, 'Save account') })
+    await membership.getByLabel('Status').selectOption('active')
+    await button(membership, 'Save account').click()
+    await expect(row).toContainText('No username assigned')
+
+    const username = 'fictional-' + marker
+    await submitUsername(row, 'Add username', username)
+    await expect(row).toContainText('Username: ' + username)
+    await page.reload()
+    await button(page, 'Accounts').click()
+    await expect(row).toContainText('Username: ' + username)
+
+    const renamed = username + '-new'
+    await submitUsername(row, 'Rename username', renamed)
+    await expect(row).toContainText('Username: ' + renamed)
+    page.once('dialog', dialog => dialog.accept())
+    await button(row, 'Remove username').click()
+    await expect(row).toContainText('No username assigned')
+    await expect(rosterRow(roster, existing)).toContainText('Username: li-jc26')
+    const remaining = await db.query(`select m.role, m.status, a.username
+      from public.circle_members m left join circle_private.daily_login_accounts a using (user_id)
+      where m.user_id=$1`, [pending.id])
+    expect(remaining.rows).toEqual([{ role: 'viewer', status: 'active', username: null }])
+  })
+})
+
+test('username management explains duplicate and invalid names and excludes ineligible members from assignment', async ({ browser }) => {
+  await disposable(browser, async ({ member, provision, db, marker }) => {
+    const page = await member('administrator')
+    const existing = await provision('viewer')
+    const candidate = await provision('viewer')
+    const disabled = await provision('viewer', { status: 'disabled' })
+    const unconfirmed = await provision('viewer', { confirmed: false })
+    // Set the timestamp explicitly for fixtures running with local email auto-confirmation.
+    await db.query('update auth.users set email_confirmed_at = null where id=$1', [unconfirmed.id])
+    const username = 'reserved-' + marker
+    await db.query('insert into circle_private.daily_login_accounts (user_id, username) values ($1, $2), ($3, $4)',
+      [existing.id, username, disabled.id, 'disabled-' + marker])
+
+    await button(page, 'Accounts').click()
+    const roster = dailyLoginAccounts(page)
+    const row = rosterRow(roster, candidate)
+    await submitUsername(row, 'Add username', 'Bad Username!')
+    await expect(roster.getByRole('status')).toContainText('Enter 3–32 lowercase')
+    await expect(row).toContainText('No username assigned')
+
+    await submitUsername(row, 'Add username', username)
+    await expect(roster.getByRole('status')).toHaveText('That username is already in use.')
+    await expect(row).toContainText('No username assigned')
+    await expect(rosterRow(roster, existing)).toContainText('Username: ' + username)
+
+    const disabledRow = rosterRow(roster, disabled)
+    await expect(disabledRow).toContainText('Membership disabled')
+    await expect(disabledRow).toContainText('Username: disabled-' + marker)
+    await expect(disabledRow.getByRole('textbox')).toHaveCount(0)
+    await expect(button(disabledRow, 'Rename username')).toHaveCount(0)
+    page.once('dialog', dialog => dialog.accept())
+    await button(disabledRow, 'Remove username').click()
+    await expect(disabledRow).toContainText('No username assigned')
+    await expect(button(disabledRow, 'Add username')).toHaveCount(0)
+
+    const unconfirmedRow = rosterRow(roster, unconfirmed)
+    await expect(unconfirmedRow).toContainText('Email unconfirmed')
+    await expect(unconfirmedRow.getByRole('textbox')).toHaveCount(0)
+    await expect(button(unconfirmedRow, 'Add username')).toHaveCount(0)
+  })
+})
+
+test('non-administrators cannot access the roster or change mappings', async ({ browser, page }) => {
+  await disposable(browser, async ({ provision, db, marker }) => {
+    const editor = await provision('editor')
+    const viewer = await provision('viewer')
+    const username = 'protected-' + marker
+    await db.query('insert into circle_private.daily_login_accounts (user_id, username) values ($1, $2)',
+      [viewer.id, username])
+    const accessToken = await login(page, editor.email)
+    await expect(button(page, 'Accounts')).toHaveCount(0)
+    await expect(dailyLoginAccounts(page)).toHaveCount(0)
+
+    const rpcUrl = process.env.VITE_SUPABASE_URL + '/rest/v1/rpc/'
+    const headers = {
+      apikey: process.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+      Authorization: 'Bearer ' + accessToken,
+    }
+    const read = await page.request.post(rpcUrl + 'circle_daily_login_roster', { headers, data: {} })
+    expect(read.status()).toBe(403)
+    expect((await read.json()).code).toBe('PT403')
+    const write = await page.request.post(rpcUrl + 'circle_manage_daily_login_account', {
+      headers, data: { target_user: viewer.id, new_username: null },
+    })
+    expect(write.status()).toBe(403)
+    expect((await write.json()).code).toBe('PT403')
+    const preserved = await db.query('select username from circle_private.daily_login_accounts where user_id=$1',
+      [viewer.id])
+    expect(preserved.rows).toEqual([{ username }])
   })
 })

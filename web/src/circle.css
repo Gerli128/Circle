@@ -864,7 +864,11 @@ dialog [role='alert'] {
   padding-block: 12px;
   border-bottom: 1px solid var(--line);
 }
-.account-row strong {
+.daily-login-accounts {
+  margin-top: 28px;
+}
+.daily-login-identity,
+.account-row > strong {
   flex: 1 1 210px;
   align-self: center;
   overflow-wrap: anywhere;

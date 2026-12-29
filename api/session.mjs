@@ -93,11 +93,11 @@ export default async function session(req, res) {
       return reply(res, 200, {})
     }
 
-    const usernameMode = process.env.VITE_CIRCLE_DAILY_LOGIN !== 'false'
+    const usernameMode = process.env.VITE_CIRCLE_DAILY_LOGIN === 'true'
     let result, dailyExpiresAt
     if (input.action === 'login' && usernameMode) {
       const login = await dailyLogin({
-        username: input.username, password: input.password, url: VITE_SUPABASE_URL,
+        username: input.username, dailyPassword: input.dailyPassword, password: input.password, url: VITE_SUPABASE_URL,
         key: VITE_SUPABASE_PUBLISHABLE_KEY, secret: process.env.CIRCLE_SUPABASE_ADMIN_KEY, auth,
       })
       if (!login.result) return reply(res, login.status, { error: login.message })
@@ -129,9 +129,20 @@ export default async function session(req, res) {
       if (input.action === 'refresh') writeCookie('', 0)
       return reply(res, 401, { error: input.action === 'login' ? 'Email or password was not accepted.' : invalidSession })
     }
-    if (usernameMode && input.action === 'refresh') {
-      dailyExpiresAt = await dailyExpiry(VITE_SUPABASE_URL, VITE_SUPABASE_PUBLISHABLE_KEY, data.session.access_token)
-      if (!dailyExpiresAt) {
+    if (input.action === 'refresh') {
+      let current
+      if (usernameMode) {
+        dailyExpiresAt = await dailyExpiry(VITE_SUPABASE_URL, VITE_SUPABASE_PUBLISHABLE_KEY, data.session.access_token)
+        current = Boolean(dailyExpiresAt)
+      } else {
+        const member = createClient(VITE_SUPABASE_URL, VITE_SUPABASE_PUBLISHABLE_KEY, {
+          accessToken: async () => data.session.access_token,
+        })
+        const validity = await member.rpc('circle_session_current')
+        if (validity.error) throw Error('Could not verify session.')
+        current = validity.data === true
+      }
+      if (!current) {
         writeCookie('', 0)
         await auth.signOut({ scope: 'local' }).catch(() => {})
         return reply(res, 401, { error: invalidSession })

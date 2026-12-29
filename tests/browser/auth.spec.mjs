@@ -6,7 +6,7 @@ test.beforeAll(async () => {
   vite = await createServer({
     server: { host: '127.0.0.1', port: 0, hmr: false, open: false },
     define: {
-      'import.meta.env.VITE_CIRCLE_DAILY_LOGIN': 'undefined',
+      'import.meta.env.VITE_CIRCLE_DAILY_LOGIN': JSON.stringify('true'),
       'import.meta.env.VITE_SUPABASE_URL': 'location.origin',
       'import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY': JSON.stringify('fictional-publishable-key'),
     },
@@ -18,25 +18,28 @@ test.afterAll(async () => {
   await vite?.close()
 })
 
-test('the default login asks for two fields and clears a failed password', async ({ page }) => {
+test('username sign-in requires both passwords and clears them on failure', async ({ page }) => {
   await page.route('**/api/session', route => route.fulfill({ status: 401, json: {
-    error: 'Username or daily password was not accepted.',
+    error: 'Username or passwords were not accepted.',
   } }))
   await page.goto(vite.resolvedUrls.local[0])
   const username = page.getByRole('textbox', { name: 'Username' })
-  const password = page.getByLabel('Today’s calculated password')
+  const password = page.getByLabel('Personal password')
+  const dailyPassword = page.getByLabel('Today’s shared password')
   const submit = page.getByRole('button', { name: 'Sign in', exact: true })
-  await expect(page.locator('#gate input')).toHaveCount(2)
+  await expect(page.locator('#gate input')).toHaveCount(3)
   await username.fill('fictional-editor')
-  await password.fill('Invalid example')
+  await dailyPassword.fill('Fixture daily password')
+  await password.fill('Fixture personal password')
   const [request] = await Promise.all([
     page.waitForRequest(request => request.url().endsWith('/api/session') && request.postDataJSON()?.action === 'login'),
     submit.click(),
   ])
-  expect(request.postDataJSON()).toEqual({ action: 'login', username: 'fictional-editor', password: 'Invalid example' })
-  await expect(page.getByRole('status')).toContainText('Username or daily password was not accepted.')
+  expect(request.postDataJSON()).toEqual({ action: 'login', username: 'fictional-editor', password: 'Fixture personal password', dailyPassword: 'Fixture daily password' })
+  await expect(page.getByRole('status')).toContainText('Username or passwords were not accepted.')
   await expect(username).toHaveValue('fictional-editor')
   await expect(password).toHaveValue('')
+  await expect(dailyPassword).toHaveValue('')
 })
 
 test('an open directory returns to sign-in at the daily deadline while offline', async ({ page }) => {

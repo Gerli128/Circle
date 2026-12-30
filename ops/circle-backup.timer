@@ -1,0 +1,10 @@
+[Unit]
+Description=Schedule a daily encrypted Circle backup
+
+[Timer]
+OnCalendar=*-*-* 02:25:00 Asia/Shanghai
+Persistent=true
+Unit=circle-backup.service
+
+[Install]
+WantedBy=timers.target

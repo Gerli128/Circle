@@ -1,0 +1,631 @@
+import { randomUUID } from 'node:crypto'
+import { expect, test } from '@playwright/test'
+import { adminClient, connect } from '../../scripts/operations.mjs'
+
+const password = 'Fictional-Browser-Only-21!'
+
+async function createAccount(admin, role, { status = 'active', confirmed = true } = {}) {
+  const email = `browser-${role ?? 'pending'}-${randomUUID()}@example.com`
+  const created = await admin.auth.admin.createUser({ email, password, email_confirm: confirmed })
+  expect(created.error).toBeNull()
+  if (role) {
+    const assigned = await admin.from('circle_members').insert({ user_id: created.data.user.id, role, status })
+    expect(assigned.error).toBeNull()
+  }
+  return { id: created.data.user.id, email }
+}
+
+async function login(page, email) {
+  await page.goto('/')
+  await page.getByRole('textbox', { name: 'Email' }).fill(email)
+  await page.getByLabel('Password', { exact: true }).fill(password)
+  const [response] = await Promise.all([
+    page.waitForResponse(result =>
+      result.url().endsWith('/api/session') && result.request().postDataJSON()?.action === 'login',
+    ),
+    page.getByRole('button', { name: 'Sign in', exact: true }).click(),
+  ])
+  if (!response.ok()) {
+    const result = await response.json().catch(() => ({}))
+    throw new Error(`Session endpoint returned HTTP ${response.status()}. ${result.error ?? ''}`)
+  }
+  try {
+    await expect(page.getByRole('button', { name: 'Cards', exact: true })).toBeVisible({ timeout: 15000 })
+  } catch (error) {
+    const messages = await page.locator('.session-notice, #gate h1, .sync-line').allTextContents()
+    throw new Error('Directory did not open. '+messages.join(' '), { cause: error })
+  }
+  await expect(page.getByText('Live', { exact: true })).toBeVisible({ timeout: 15000 })
+  return (await response.json()).accessToken
+}
+
+async function saveFrom(page, button) {
+  const [response] = await Promise.all([
+    page.waitForResponse(result => result.url().endsWith('/rpc/circle_apply')),
+    button.click(),
+  ])
+  if (!response.ok()) {
+    const result = await response.json().catch(() => ({}))
+    throw new Error(`Directory save returned HTTP ${response.status()} (${result.code ?? 'unknown'}). ${result.message ?? ''}`)
+  }
+}
+
+test('two browsers share edits and prevent a stale table draft from overwriting a profile', async ({ browser }) => {
+  for (const raw of [process.env.CIRCLE_ORIGIN, process.env.VITE_SUPABASE_URL]) {
+    expect(['127.0.0.1', 'localhost', '[::1]']).toContain(new URL(raw).hostname)
+  }
+  const admin = adminClient()
+  const [editor, second, viewer] = await Promise.all([
+    createAccount(admin, 'editor'), createAccount(admin, 'editor'), createAccount(admin, 'viewer'),
+  ])
+  const db = await connect()
+  const marker = randomUUID().slice(0, 8)
+  const name = 'Fictional Cypress '+marker
+  const otherName = 'Fictional Harbor '+marker
+  const contexts = await Promise.all([browser.newContext(), browser.newContext(), browser.newContext()])
+  const [left, right, readOnly] = await Promise.all(contexts.map(context => context.newPage()))
+  try {
+    const logins = await Promise.allSettled([login(left, editor.email), login(right, second.email), login(readOnly, viewer.email)])
+    for (const loginResult of logins) if (loginResult.status === 'rejected') throw loginResult.reason
+    const search = left.getByRole('textbox', { name: 'Search or command' })
+    await search.fill(`/add #name: ${name} #student id: 00${marker} #room: A-253`)
+    await search.press('Enter')
+    await saveFrom(left, left.getByRole('button', { name: 'Confirm creation' }))
+    await expect(left.getByRole('dialog').getByRole('heading', { name, exact: true })).toBeVisible()
+    await left.getByRole('dialog').getByRole('button', { name: 'Add note' }).click()
+    await left.getByRole('textbox', { name: 'Note', exact: true }).fill('Fictional note for the browser test')
+    await left.getByRole('button', { name: 'Save note' }).click()
+    await expect(left.getByText('Fictional note for the browser test', { exact: true })).toBeVisible()
+    await left.getByRole('dialog').getByRole('button', { name: 'Close' }).click()
+
+    await right.getByRole('button', { name: 'Table', exact: true }).click()
+    await expect(right.getByRole('cell', { name, exact: true })).toBeVisible()
+    await right.getByRole('button', { name: 'Edit table' }).click()
+    const row = right.getByRole('row').filter({ has: right.locator('input[value="'+name+'"]') })
+    await row.getByLabel(/Room \(include building\) row/).fill('A-254')
+
+    await search.fill(name)
+    await left.getByRole('button', { name: 'Open full profile' }).click()
+    await left.getByRole('button', { name: 'Edit profile' }).click()
+    await left.getByRole('textbox', { name: 'Room (include building)' }).fill('A-255')
+    const sourceImage = await left.evaluate(() => {
+      const canvas = document.createElement('canvas')
+      canvas.width = canvas.height = 16
+      const context = canvas.getContext('2d')
+      context.fillStyle = '#339988'
+      context.fillRect(0, 0, 16, 16)
+      return canvas.toDataURL('image/png').split(',')[1]
+    })
+    await left.getByLabel('Photo', { exact: true }).setInputFiles({
+      name: 'fictional.png', mimeType: 'image/png', buffer: Buffer.from(sourceImage, 'base64'),
+    })
+    await saveFrom(left, left.getByRole('button', { name: 'Save profile' }))
+    const privatePhoto = left.getByRole('dialog').locator('img[src^="blob:"]')
+    await expect(privatePhoto).toBeVisible()
+    await expect.poll(() => privatePhoto.evaluate(image => image.naturalWidth)).toBe(200)
+
+    await expect(right.getByText('Updates are waiting.', { exact: false })).toBeVisible()
+    await right.getByRole('button', { name: 'Save changes' }).click()
+    await expect(right.getByRole('alert')).toContainText('Someone else saved changes')
+    await expect(row.getByLabel(/Room \(include building\) row/)).toHaveValue('A-254')
+    await right.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(right.getByRole('cell', { name:'A-255', exact:true })).toBeVisible()
+
+    await left.getByRole('dialog').getByRole('button', { name: 'Close' }).click()
+    await search.fill(`/add #name: ${otherName}`)
+    await search.press('Enter')
+    await saveFrom(left, left.getByRole('button', { name: 'Confirm creation' }))
+    await expect(left.getByRole('dialog').getByRole('heading', { name: otherName, exact: true })).toBeVisible()
+    await right.locator('[data-view=Network]').click()
+    await right.getByLabel('Network view').selectOption('full')
+    await expect(right.locator('.graph-info')).toContainText('No connections recorded')
+    await left.getByRole('button', { name: '＋ Connection' }).click()
+    await left.getByRole('button', { name: 'Save connection' }).click()
+    await expect(left.getByText('Saved.', { exact: true })).toBeVisible()
+
+    await expect(right.locator('.graph-info')).toContainText('1 connection')
+
+    const readSearch = readOnly.getByRole('textbox', { name: 'Search or command' })
+    await readSearch.fill(name)
+    await readOnly.getByRole('button', { name: 'Open full profile' }).click()
+    await expect(readOnly.getByText('Fictional note for the browser test')).toBeVisible()
+    await expect(readOnly.getByRole('dialog').locator('img[src^="blob:"]')).toBeVisible()
+    await expect(readOnly.getByRole('button', { name: 'Edit profile' })).toHaveCount(0)
+    await expect(readOnly.getByRole('button', { name: otherName, exact: true })).toBeVisible()
+    await readOnly.getByRole('dialog').getByRole('button', { name: 'Close' }).click()
+    await readOnly.getByRole('button', { name: 'Table', exact: true }).click()
+    await expect(readOnly.getByRole('button', { name: 'Edit table' })).toHaveCount(0)
+    await search.fill(otherName)
+    await left.getByRole('button', { name: 'Open full profile' }).click()
+    await left.locator('dialog [data-action=edge]').click()
+    await left.locator('#connection [name=tags]').fill('Family')
+    await left.locator('#connection [name=level]').selectOption('4')
+    await saveFrom(left, left.getByRole('button', {name:'Save connection'}))
+    await right.click('#filters')
+    await right.getByLabel('Relationship type').selectOption('Family')
+    await expect(right.locator('.graph-info')).toContainText('1 connection')
+    await left.getByRole('button', { name: 'Open full profile' }).click()
+    await left.getByRole('button', {name:'Close friends · 4/5 · Family'}).click()
+    left.once('dialog', dialog=>dialog.accept())
+    await saveFrom(left, left.locator('#del'))
+    await expect(right.locator('.graph-info')).toContainText('No connections recorded')
+    await readOnly.reload()
+    await expect(readOnly.getByRole('button', { name:'Cards', exact:true })).toBeVisible()
+    await readOnly.getByRole('button', { name: 'Sign out' }).click()
+    await expect(readOnly.getByRole('heading', { name: 'Sign in to Circle' })).toBeVisible()
+  } finally {
+    await Promise.all(contexts.map(context => context.close()))
+    const removed = await db.query('delete from public.people where english_name in ($1,$2) returning photo_key', [name, otherName])
+    const photos = removed.rows.flatMap(row => row.photo_key ? [row.photo_key] : [])
+    if (photos.length) await admin.storage.from('circle-photos').remove(photos)
+    await db.end()
+    for (const account of [editor, second, viewer]) await admin.auth.admin.deleteUser(account.id)
+  }
+})
+// Reuse the real login, RPC and account helpers above. Never run against hosted services.
+async function disposable(browser, run) {
+  for (const key of [
+    'CIRCLE_ORIGIN',
+    'VITE_SUPABASE_URL',
+    'CIRCLE_DATABASE_URL',
+  ]) {
+    expect(['127.0.0.1', 'localhost', '[::1]']).toContain(
+      new URL(process.env[key]).hostname,
+    )
+  }
+  const admin = adminClient()
+  const db = await connect()
+  const accounts = [],
+    pages = []
+  const marker = randomUUID().slice(0, 8)
+  const ids = ['001', '002', '003'].map((prefix) => prefix + marker)
+  async function provision(role, options) {
+    const account = await createAccount(admin, role, options)
+    accounts.push(account)
+    return account
+  }
+  async function member(role) {
+    const account = await provision(role)
+    const page = await browser.newPage()
+    pages.push(page)
+    await login(page, account.email)
+    return page
+  }
+  async function photos() {
+    return (
+      await db.query(
+        "select name from storage.objects where bucket_id='circle-photos' and split_part(name,'/',1)=any($1::text[]) order by name",
+        [accounts.map((a) => a.id)],
+      )
+    ).rows.map((row) => row.name)
+  }
+  try {
+    await run({ member, provision, ids, marker, db, photos, accounts })
+  } finally {
+    await Promise.all(pages.map((page) => page.close()))
+    try {
+      await db.query(
+        'delete from public.people where student_id=any($1::text[])',
+        [ids],
+      )
+      const paths = await photos()
+      if (paths.length)
+        expect(
+          (await admin.storage.from('circle-photos').remove(paths)).error,
+        ).toBeNull()
+    } finally {
+      await db.end()
+      for (const account of accounts)
+        expect((await admin.auth.admin.deleteUser(account.id)).error).toBeNull()
+    }
+  }
+}
+
+const button = (page, name) => page.getByRole('button', { name, exact: true })
+async function command(page, value) {
+  const search = page.getByLabel('Search or command')
+  await search.fill(value)
+  await search.press('Enter')
+  await saveFrom(page, page.locator('#confirmCommand'))
+  await expect(page.locator('dialog h2').first()).toBeVisible()
+  await expect(page.locator('#confirmCommand')).toHaveCount(0)
+  await button(page, 'Close').click()
+}
+async function openById(page, id) {
+  await page.getByLabel('Search or command').fill(id)
+  await page.getByRole('button', { name: 'Open full profile' }).click()
+  await expect(page.locator('dialog')).toContainText(id)
+}
+async function preview(page, color) {
+  await button(page, 'Edit profile').click()
+  const data = await page.evaluate((fill) => {
+    const canvas = document.createElement('canvas')
+    const context = canvas.getContext('2d')
+    context.fillStyle = fill
+    context.fillRect(0, 0, 300, 150)
+    return canvas.toDataURL().split(',')[1]
+  }, color)
+  await page
+    .locator('#pic')
+    .setInputFiles({
+      name: 'fixture.png',
+      mimeType: 'image/png',
+      buffer: Buffer.from(data, 'base64'),
+    })
+  await expect(page.locator('#preview canvas')).toHaveAttribute('width', '200')
+}
+
+test('private replacement rollback, author edits and administrator moderation', async ({
+  browser,
+}) => {
+  test.setTimeout(120000)
+  await disposable(browser, async ({ member, ids, db, photos, accounts }) => {
+    const author = await member('editor')
+    await command(author, `/add #name: Fixture Reed #id: ${ids[0]}`)
+    await openById(author, ids[0])
+    await preview(author, '#234567')
+    await author.locator('[name=room]').fill('Lab 4')
+    await saveFrom(author, button(author, 'Save profile'))
+    await expect(author.locator('dialog img[src^="blob:"]')).toBeVisible()
+    await expect(author.locator('dialog')).toContainText('Lab 4')
+    const original = await photos()
+    expect(original).toHaveLength(1)
+    await button(author, 'Close').click()
+    await command(author, `/update ${ids[0]} #notes: Fictional chess club`)
+    await openById(author, ids[0])
+    await button(author, 'Edit note').click()
+    await author
+      .getByLabel('Note', { exact: true })
+      .fill('Fictional music club')
+    await saveFrom(author, button(author, 'Save note'))
+    await expect(author.locator('.directory-note')).toContainText(
+      'Fictional music club',
+    )
+    const note = (
+      await db.query(
+        'select id,author_id from public.person_notes where author_id=$1',
+        [accounts[0].id],
+      )
+    ).rows[0]
+    expect(note.author_id).toBe(accounts[0].id)
+    const other = await member('editor')
+    await openById(other, ids[0])
+    await expect(other.locator('.directory-note')).toContainText(
+      'Fictional music club',
+    )
+    await expect(button(other, 'Edit note')).toHaveCount(0)
+    await button(other, 'Close').click()
+    await other.locator('#q').fill(`/update ${ids[0]} #delete note: ${note.id}`)
+    await other.locator('#q').press('Enter')
+    await expect(other.locator('#commandStatus')).toContainText('you can edit')
+    await preview(author, '#992244')
+    await command(other, `/update ${ids[0]} #room: Lab 5`)
+    await expect(author.locator('.sync-line')).toContainText(
+      'Updates are waiting',
+      { timeout: 20000 },
+    )
+    const [rejection] = await Promise.all([
+      author.waitForResponse((response) =>
+        response.url().endsWith('/api/rpc/circle_apply'),
+      ),
+      button(author, 'Save profile').click(),
+    ])
+    expect(rejection.status()).toBe(409)
+    expect(await rejection.json()).toMatchObject({
+      code: 'PT409',
+      cleanupPending: false,
+    })
+    await expect(author.locator('dialog [role=alert]')).toContainText(
+      'Someone else saved changes',
+    )
+    await expect(author.locator('#preview canvas')).toBeVisible()
+    expect(await photos()).toEqual(original)
+    expect(
+      (
+        await db.query(
+          'select photo_key,room from public.people where student_id=$1',
+          [ids[0]],
+        )
+      ).rows,
+    ).toEqual([{ photo_key: original[0], room: 'Lab 5' }])
+    const moderator = await member('administrator')
+    await openById(moderator, ids[0])
+    await expect(moderator.locator('dialog img[src^="blob:"]')).toBeVisible()
+    await button(moderator, 'Edit note').click()
+    moderator.once('dialog', (dialog) => dialog.accept())
+    await saveFrom(moderator, button(moderator, 'Delete note'))
+    await expect(moderator.locator('#noteForm')).toHaveCount(0)
+    expect(
+      (
+        await db.query('select id from public.person_notes where id=$1', [
+          note.id,
+        ])
+      ).rowCount,
+    ).toBe(0)
+  })
+})
+
+test('exact comparison and filtered spreadsheet transactions across two sessions', async ({
+  browser,
+}) => {
+  test.setTimeout(120000)
+  await disposable(browser, async ({ member, ids, db, marker }) => {
+    const page = await member('editor')
+    const name = 'Fictional Echo ' + marker
+    await command(
+      page,
+      `/add #name: ${name} #id: ${ids[0]} #country: Japan #room: 200`,
+    )
+    await command(
+      page,
+      `/add #name: ${name} #id: ${ids[1]} #country: Japan #room: 100`,
+    )
+    await command(
+      page,
+      `/add #name: Fictional Zed #id: ${ids[2]} #country: Chile`,
+    )
+    const search = page.locator('#q')
+    await search.fill(`compare ${name}, ${ids[2]}`)
+    await expect(page.locator('#results')).toContainText('unique full name')
+    await search.fill('compare ' + ids.slice(0, 2).join(', '))
+    await expect(page.locator('.compare-card')).toHaveCount(2)
+    await expect(
+      page.locator('.compare-card').first().locator('.differs'),
+    ).toContainText([ids[0], '200'])
+    await search.fill('compare ' + ids.join(', '))
+    await expect(page.locator('.compare-card')).toHaveCount(3)
+    const missing = page
+      .locator('.compare-card')
+      .last()
+      .locator('.compare-field')
+      .filter({ hasText: 'Room' })
+    await expect(missing).toContainText('—')
+    await expect(missing).not.toHaveClass(/differs/)
+    await button(page, 'Table').click()
+    await page.locator('summary').click()
+    await page.getByLabel('Country', { exact: true }).selectOption('Japan')
+    await page.locator('summary').click()
+    await page.locator('th[data-id=room]').click()
+    await expect(page.locator('tr').nth(1)).toContainText(ids[1])
+    await button(page, 'Edit table').click()
+    const cell = page.getByLabel('Student ID row 1', { exact: true })
+    await cell.evaluate((el, id) => {
+      const clipboardData = new DataTransfer()
+      clipboardData.setData(
+        'text/plain',
+        [id + '\tJapan\t2026', id + '\tJapan\t2025'].join('\r\n'),
+      )
+      el.dispatchEvent(
+        new ClipboardEvent('paste', {
+          clipboardData,
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+    }, ids[2])
+    await button(page, 'Save changes').click()
+    await expect(page.locator('#rowErrors')).toContainText('Row 1')
+    await expect(page.locator('#rowErrors')).toContainText('Row 2')
+    await cell.fill(ids[1])
+    await page.getByLabel('Student ID row 2', { exact: true }).fill(ids[0])
+    await page.getByLabel('Major row 1', { exact: true }).fill('Physics')
+    await saveFrom(page, button(page, 'Save changes'))
+    await expect(button(page, 'Edit table')).toBeVisible()
+    const rows = async () =>
+      (
+        await db.query(
+          'select student_id,school_year,major,country from public.people where student_id=any($1::text[]) order by student_id',
+          [ids],
+        )
+      ).rows
+    expect(await rows()).toEqual([
+      {
+        student_id: ids[0],
+        school_year: '2025',
+        major: null,
+        country: 'Japan',
+      },
+      {
+        student_id: ids[1],
+        school_year: '2026',
+        major: 'Physics',
+        country: 'Japan',
+      },
+      { student_id: ids[2], school_year: null, major: null, country: 'Chile' },
+    ])
+    await button(page, 'Edit table').click()
+    const major = page.getByLabel('Major row 1', { exact: true })
+    await major.fill('Stale fixture')
+    const second = await member('editor')
+    await command(second, `/update ${ids[2]} #major: Literature`)
+    await button(page, 'Save changes').click()
+    await expect(page.locator('.sync-line')).toContainText(
+      'Someone else saved changes',
+    )
+    await expect(major).toHaveValue('Stale fixture')
+    expect((await rows()).map((row) => row.major)).toEqual([
+      null,
+      'Physics',
+      'Literature',
+    ])
+    await button(page, 'Cancel').click()
+  })
+})
+
+test('aliases, optional tags and overlapping manual groups persist between signed-in browsers', async ({ browser }) => {
+  await disposable(browser, async ({ member, ids, marker, db }) => {
+    const editor = await member('editor')
+    const second = await member('editor')
+    await second.setViewportSize({ width: 390, height: 820 })
+    const firstName = 'Fictional Alex ' + marker
+    const secondName = 'Fictional Sam ' + marker
+    const nickname = 'Lex ' + marker
+    const groupName = 'Board games ' + marker
+    const alternateGroup = 'Bike club ' + marker
+    try {
+      await command(editor, `/add #name: ${firstName} #id: ${ids[0]} #nicknames: ${nickname} #room: A-253 #country: Japan #year: 2025`)
+      await command(editor, `/add #name: ${secondName} #id: ${ids[1]} #room: A-253`)
+      await command(editor, `/update ${nickname} #relationship: ${ids[1]} #closeness: 4 #tags: Chess, Music #note: Fictional observation`)
+      const search = second.getByLabel('Search or command')
+      await search.fill(nickname)
+      await expect(second.getByRole('button', { name: 'Open full profile' })).toBeVisible({ timeout: 20000 })
+      await search.fill(`Who is ${nickname} roommates with?`)
+      await expect(second.locator('.result-row')).toContainText(secondName)
+      await search.fill(`Show ${nickname}'s close friends`)
+      await expect(second.locator('.result-row')).toContainText(secondName)
+
+      await button(editor, 'Network').click()
+      for (const [name, chosen] of [[groupName, [firstName, secondName]], [alternateGroup, [firstName]]]) {
+        await button(editor, '＋ Group').click()
+        await editor.getByLabel('Group name').fill(name)
+        for (const person of chosen) await editor.getByLabel(new RegExp(person)).check()
+        await saveFrom(editor, button(editor, 'Save group'))
+      }
+      await button(second, 'Network').click()
+      await second.getByLabel('Network view').selectOption('group')
+      const groupSelect = second.getByLabel('Choose group')
+      await expect(groupSelect.locator('option')).toContainText([alternateGroup + ' · Manual', groupName + ' · Manual'], { timeout: 20000 })
+      await groupSelect.selectOption({ label: groupName + ' · Manual' })
+      await expect(second.locator('.graph-info [role=status]')).toContainText('2 people')
+      await expect(second.locator('.network-map').getByRole('button', { name: firstName })).toBeVisible()
+      expect(await second.evaluate(() => document.body.scrollWidth <= innerWidth)).toBe(true)
+      await button(second, 'Edit group').click()
+      const updatedName = 'Games and chess ' + marker
+      await second.getByLabel('Group name').fill(updatedName)
+      await saveFrom(second, button(second, 'Save group'))
+      await expect(editor.getByLabel('Choose group').locator('option', { hasText: updatedName })).toHaveCount(1, { timeout: 20000 })
+
+      await button(second, 'Cards').click()
+      await openById(second, ids[0])
+      await expect(second.locator('dialog')).toContainText('Fictional observation')
+      await expect(second.locator('dialog')).toContainText('Chess, Music')
+      await button(second, 'Edit profile').click()
+      await second.getByLabel('Nicknames').fill(nickname + ', Other Alias')
+      await saveFrom(second, button(second, 'Save profile'))
+    } finally {
+      await db.query('delete from public.circle_groups where name like $1', ['%' + marker])
+    }
+  })
+})
+
+const dailyLoginAccounts = page => page.getByRole('region', { name: 'Daily Login Accounts' })
+const rosterRow = (roster, account) => roster.getByRole('form', { name: account.email, exact: true })
+
+async function submitUsername(row, name, username) {
+  await row.getByLabel('Username', { exact: true }).fill(username)
+  await button(row, name).click()
+}
+
+test('administrators can approve membership, then add, rename and remove a username separately', async ({ browser }) => {
+  await disposable(browser, async ({ member, provision, db, marker }) => {
+    const page = await member('administrator')
+    const existing = await provision('viewer')
+    const pending = await provision(null)
+    await db.query('insert into circle_private.daily_login_accounts (user_id, username) values ($1, $2)',
+      [existing.id, 'li-jc26'])
+
+    await button(page, 'Accounts').click()
+    const roster = dailyLoginAccounts(page)
+    const row = rosterRow(roster, pending)
+    await expect(rosterRow(roster, existing)).toContainText('Username: li-jc26')
+    await expect(row).toHaveCount(0)
+
+    const membership = page.locator('form.account-row').filter({
+      has: page.getByText(pending.email, { exact: true }),
+    }).filter({ has: button(page, 'Save account') })
+    await membership.getByLabel('Status').selectOption('active')
+    await button(membership, 'Save account').click()
+    await expect(row).toContainText('No username assigned')
+
+    const username = 'fictional-' + marker
+    await submitUsername(row, 'Add username', username)
+    await expect(row).toContainText('Username: ' + username)
+    await page.reload()
+    await button(page, 'Accounts').click()
+    await expect(row).toContainText('Username: ' + username)
+
+    const renamed = username + '-new'
+    await submitUsername(row, 'Rename username', renamed)
+    await expect(row).toContainText('Username: ' + renamed)
+    page.once('dialog', dialog => dialog.accept())
+    await button(row, 'Remove username').click()
+    await expect(row).toContainText('No username assigned')
+    await expect(rosterRow(roster, existing)).toContainText('Username: li-jc26')
+    const remaining = await db.query(`select m.role, m.status, a.username
+      from public.circle_members m left join circle_private.daily_login_accounts a using (user_id)
+      where m.user_id=$1`, [pending.id])
+    expect(remaining.rows).toEqual([{ role: 'viewer', status: 'active', username: null }])
+  })
+})
+
+test('username management explains duplicate and invalid names and excludes ineligible members from assignment', async ({ browser }) => {
+  await disposable(browser, async ({ member, provision, db, marker }) => {
+    const page = await member('administrator')
+    const existing = await provision('viewer')
+    const candidate = await provision('viewer')
+    const disabled = await provision('viewer', { status: 'disabled' })
+    const unconfirmed = await provision('viewer', { confirmed: false })
+    // Set the timestamp explicitly for fixtures running with local email auto-confirmation.
+    await db.query('update auth.users set email_confirmed_at = null where id=$1', [unconfirmed.id])
+    const username = 'reserved-' + marker
+    await db.query('insert into circle_private.daily_login_accounts (user_id, username) values ($1, $2), ($3, $4)',
+      [existing.id, username, disabled.id, 'disabled-' + marker])
+
+    await button(page, 'Accounts').click()
+    const roster = dailyLoginAccounts(page)
+    const row = rosterRow(roster, candidate)
+    await submitUsername(row, 'Add username', 'Bad Username!')
+    await expect(roster.getByRole('status')).toContainText('Enter 3–32 lowercase')
+    await expect(row).toContainText('No username assigned')
+
+    await submitUsername(row, 'Add username', username)
+    await expect(roster.getByRole('status')).toHaveText('That username is already in use.')
+    await expect(row).toContainText('No username assigned')
+    await expect(rosterRow(roster, existing)).toContainText('Username: ' + username)
+
+    const disabledRow = rosterRow(roster, disabled)
+    await expect(disabledRow).toContainText('Membership disabled')
+    await expect(disabledRow).toContainText('Username: disabled-' + marker)
+    await expect(disabledRow.getByRole('textbox')).toHaveCount(0)
+    await expect(button(disabledRow, 'Rename username')).toHaveCount(0)
+    page.once('dialog', dialog => dialog.accept())
+    await button(disabledRow, 'Remove username').click()
+    await expect(disabledRow).toContainText('No username assigned')
+    await expect(button(disabledRow, 'Add username')).toHaveCount(0)
+
+    const unconfirmedRow = rosterRow(roster, unconfirmed)
+    await expect(unconfirmedRow).toContainText('Email unconfirmed')
+    await expect(unconfirmedRow.getByRole('textbox')).toHaveCount(0)
+    await expect(button(unconfirmedRow, 'Add username')).toHaveCount(0)
+  })
+})
+
+test('non-administrators cannot access the roster or change mappings', async ({ browser, page }) => {
+  await disposable(browser, async ({ provision, db, marker }) => {
+    const editor = await provision('editor')
+    const viewer = await provision('viewer')
+    const username = 'protected-' + marker
+    await db.query('insert into circle_private.daily_login_accounts (user_id, username) values ($1, $2)',
+      [viewer.id, username])
+    const accessToken = await login(page, editor.email)
+    await expect(button(page, 'Accounts')).toHaveCount(0)
+    await expect(dailyLoginAccounts(page)).toHaveCount(0)
+
+    const rpcUrl = process.env.VITE_SUPABASE_URL + '/rest/v1/rpc/'
+    const headers = {
+      apikey: process.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+      Authorization: 'Bearer ' + accessToken,
+    }
+    const read = await page.request.post(rpcUrl + 'circle_daily_login_roster', { headers, data: {} })
+    expect(read.status()).toBe(403)
+    expect((await read.json()).code).toBe('PT403')
+    const write = await page.request.post(rpcUrl + 'circle_manage_daily_login_account', {
+      headers, data: { target_user: viewer.id, new_username: null },
+    })
+    expect(write.status()).toBe(403)
+    expect((await write.json()).code).toBe('PT403')
+    const preserved = await db.query('select username from circle_private.daily_login_accounts where user_id=$1',
+      [viewer.id])
+    expect(preserved.rows).toEqual([{ username }])
+  })
+})

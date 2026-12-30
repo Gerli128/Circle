@@ -1,0 +1,82 @@
+name: Circle Phase 1 tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.95.3
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+      - run: npx playwright install --with-deps chromium
+      - name: Install backup test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y age rclone postgresql-client-17
+          echo /usr/lib/postgresql/17/bin >> "$GITHUB_PATH"
+      - name: Start isolated source and restore stacks
+        run: |
+          supabase start -x studio,imgproxy,logflare,vector,edge-runtime,postgres-meta,supavisor
+          mkdir -p "$RUNNER_TEMP/circle-restore/supabase"
+          cp supabase/config.toml "$RUNNER_TEMP/circle-restore/supabase/"
+          mkdir -p "$RUNNER_TEMP/circle-restore/supabase/migrations"
+          cp supabase/migrations/20261120000[1-6]00_*.sql "$RUNNER_TEMP/circle-restore/supabase/migrations/"
+          sed -i 's/project_id = "Circle"/project_id = "circle-restore"/; s/5432\([0-9]\)/5442\1/g' "$RUNNER_TEMP/circle-restore/supabase/config.toml"
+          supabase --workdir "$RUNNER_TEMP/circle-restore" start -x studio,imgproxy,logflare,vector,edge-runtime,postgres-meta,supavisor
+          supabase status -o json > "$RUNNER_TEMP/circle-source.json"
+          supabase --workdir "$RUNNER_TEMP/circle-restore" status -o json > "$RUNNER_TEMP/circle-restore.json"
+      - name: Verify the populated 00600 upgrade
+        run: |
+          export CIRCLE_RESTORE_DATABASE_URL="$(jq -r .DB_URL "$RUNNER_TEMP/circle-restore.json")"
+          node --test tests/integration/upgrade-00600.mjs
+          cp supabase/migrations/*.sql "$RUNNER_TEMP/circle-restore/supabase/migrations/"
+          supabase --workdir "$RUNNER_TEMP/circle-restore" migration up --local
+      - name: Run browser and stack tests
+        run: |
+          source_config="$RUNNER_TEMP/circle-source.json"
+          target_config="$RUNNER_TEMP/circle-restore.json"
+          export VITE_SUPABASE_URL="$(jq -r .API_URL "$source_config")"
+          export VITE_SUPABASE_PUBLISHABLE_KEY="$(jq -r '.ANON_KEY // .PUBLISHABLE_KEY' "$source_config")"
+          export CIRCLE_SUPABASE_ADMIN_KEY="$(jq -r '.SERVICE_ROLE_KEY // .SECRET_KEY' "$source_config")"
+          export CIRCLE_DATABASE_URL="$(jq -r .DB_URL "$source_config")"
+          export CIRCLE_RESTORE_DATABASE_URL="$(jq -r .DB_URL "$target_config")"
+          export CIRCLE_SUPABASE_RESTORE_URL="$(jq -r .API_URL "$target_config")"
+          export CIRCLE_SUPABASE_RESTORE_PUBLISHABLE_KEY="$(jq -r '.ANON_KEY // .PUBLISHABLE_KEY' "$target_config")"
+          export CIRCLE_SUPABASE_RESTORE_ADMIN_KEY="$(jq -r '.SERVICE_ROLE_KEY // .SECRET_KEY' "$target_config")"
+          export CIRCLE_ORIGIN=http://127.0.0.1:3000
+          export VITE_CIRCLE_DAILY_LOGIN=false
+          export CIRCLE_BACKUP_WORK_DIR="$RUNNER_TEMP/circle-backups"
+          export CIRCLE_BACKUP_AGE_IDENTITY_FILE="$RUNNER_TEMP/circle-test.agekey"
+          mkdir -m 700 "$CIRCLE_BACKUP_WORK_DIR"
+          age-keygen -o "$CIRCLE_BACKUP_AGE_IDENTITY_FILE" 2>/dev/null
+          export CIRCLE_BACKUP_AGE_RECIPIENT="$(age-keygen -y "$CIRCLE_BACKUP_AGE_IDENTITY_FILE")"
+          npm run dev > "$RUNNER_TEMP/circle-dev.log" 2>&1 &
+          for attempt in {1..30}; do
+            if curl -fsS "$CIRCLE_ORIGIN" >/dev/null; then break; fi
+            sleep 1
+          done
+          npm run test:integration
+          npm run test:browser
+      - name: Show database errors from the disposable test stack
+        if: failure()
+        run: |
+          docker logs supabase_db_Circle 2>&1 | awk '/ERROR:|CONTEXT:/ { print }' | tail -25 || true
+          docker logs supabase_realtime_Circle 2>&1 | awk '/error_code=|\[error\]/ { print }' | tail -20 || true

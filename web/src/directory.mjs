@@ -21,7 +21,9 @@ export function mountDirectory({
 }) {
   const $ = (id) => document.getElementById(id)
   let revision = '0',
+    baseline = [],
     pending,
+    waitingForRevision,
     saving = false,
     saveRejected = false,
     profileId = '',
@@ -1368,10 +1370,15 @@ export function mountDirectory({
     }
     if (closed || saving || draft || (modal.open && !profileId) || !pending)
       return
+    const afterSave = waitingForRevision !== undefined
+    if (afterSave && BigInt(pending.revision) < BigInt(waitingForRevision)) return
     const next = pending
     pending = null
+    waitingForRevision = undefined
+    app.inert = false
     const focusedProfile = profileId
     revision = next.revision
+    baseline = next.people
     ;({ people, links, groups } = fromSnapshot(next))
     if ($('results') && (!rebuild || view === 'Network')) {
       for (const select of app.querySelectorAll('[data-filter]')) {
@@ -1386,7 +1393,7 @@ export function mountDirectory({
       draw()
     } else home()
     if (focusedProfile && modal.open) profile(focusedProfile)
-    report('')
+    report(afterSave ? 'Saved.' : '')
   }
 
   async function save(
@@ -1398,7 +1405,7 @@ export function mountDirectory({
     photo,
     nextGroups = groups,
   ) {
-    if (!canEdit || saving || closed) return
+    if (!canEdit || saving || closed || waitingForRevision !== undefined) return
     const changes = directoryChanges(
       { people, links, groups },
       { people: nextPeople, links: nextLinks, groups: nextGroups },
@@ -1418,14 +1425,19 @@ export function mountDirectory({
     modal.inert = true
     report('Saving…')
     try {
-      const committed = await apply(revision, changes, photo)
+      const committed = await apply(revision, changes, photo, baseline)
       if (closed) return
-      if (!pending || BigInt(committed.revision) >= BigInt(pending.revision))
+      if (committed.people && (!pending || BigInt(committed.revision) >= BigInt(pending.revision)))
         pending = committed
       if (tableSaved) draft = null
       modal.close()
       profileId = ''
       saving = false
+      if (!pending || BigInt(pending.revision) < BigInt(committed.revision)) {
+        waitingForRevision = committed.revision
+        report('Saved. Waiting to load the latest directory.')
+        return true
+      }
       flush(tableSaved || Boolean(id))
       if (id && person(id)) profile(id)
       report('Saved.')
@@ -1444,7 +1456,7 @@ export function mountDirectory({
         message.textContent = error.message
       }
     } finally {
-      app.inert = false
+      app.inert = waitingForRevision !== undefined
       modal.inert = false
       saving = false
       flush()

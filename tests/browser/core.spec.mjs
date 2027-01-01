@@ -74,6 +74,7 @@ async function open(page, role = 'editor') {
       apply: async (rev, changes, photo) => {
         if (photo) window.photoSize = (await createImageBitmap(photo)).width
         calls.push({ rev, changes })
+        if (window.delayedSnapshot) return { revision: '3' }
         throw Error('Stale draft')
       },
     })
@@ -243,6 +244,30 @@ test('table filters, batch validation, cancellation and rejected save', async ({
   await expect(cell).toHaveValue('004')
   await page.getByText('Cancel').click()
   await expect(page.locator('tr')).toHaveCount(4)
+})
+
+test('an acknowledged save closes the draft while its snapshot is unavailable', async ({ page }) => {
+  const q = await open(page)
+  await page.evaluate(() => { window.delayedSnapshot = true })
+  await q.fill('001')
+  await page.getByText('Open full profile').click()
+  await page.getByText('Edit profile').click()
+  await page.locator('[name=room]').fill('Updated room')
+  await page.getByText('Save profile').click()
+  await expect(page.locator('dialog')).not.toBeVisible()
+  await expect(page.locator('.sync-line')).toHaveText('Saved. Waiting to load the latest directory.')
+  await expect(page.locator('main')).toHaveAttribute('inert', '')
+
+  await page.evaluate(() => directory.receive({ ...fixtureSnapshot, revision: '2' }))
+  await expect(page.locator('main')).toHaveAttribute('inert', '')
+  await page.evaluate(() => {
+    const [first, ...others] = fixtureSnapshot.people
+    directory.receive({ ...fixtureSnapshot, revision: '3', people: [{ ...first, room: 'Updated room' }, ...others] })
+  })
+  await expect(page.locator('.sync-line')).toHaveText('Saved.')
+  await expect(page.locator('main')).not.toHaveAttribute('inert', '')
+  await page.getByText('Open full profile').click()
+  await expect(page.locator('dialog')).toContainText('Updated room')
 })
 for (const role of ['administrator', 'editor', 'viewer'])
   test(role + ' profile controls', async ({ page }) => {

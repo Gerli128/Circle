@@ -1,12 +1,15 @@
 import { randomUUID } from 'node:crypto'
+import { spawn } from 'node:child_process'
+import { createServer } from 'node:net'
+import { once } from 'node:events'
 import { expect, test } from '@playwright/test'
 import { adminClient, connect } from '../../scripts/operations.mjs'
 
 const password = 'Fictional-Browser-Only-21!'
 
-async function createAccount(admin, role, { status = 'active', confirmed = true } = {}) {
+async function createAccount(admin, role, { status = 'active', confirmed = true, personalPassword = password } = {}) {
   const email = `browser-${role ?? 'pending'}-${randomUUID()}@example.com`
-  const created = await admin.auth.admin.createUser({ email, password, email_confirm: confirmed })
+  const created = await admin.auth.admin.createUser({ email, password: personalPassword, email_confirm: confirmed })
   expect(created.error).toBeNull()
   if (role) {
     const assigned = await admin.from('circle_members').insert({ user_id: created.data.user.id, role, status })
@@ -15,10 +18,16 @@ async function createAccount(admin, role, { status = 'active', confirmed = true 
   return { id: created.data.user.id, email }
 }
 
-async function login(page, email) {
-  await page.goto('/')
-  await page.getByRole('textbox', { name: 'Email' }).fill(email)
-  await page.getByLabel('Password', { exact: true }).fill(password)
+async function login(page, email, daily) {
+  await page.goto(daily?.origin ?? '/')
+  if (daily) {
+    await page.getByLabel('Username', { exact: true }).fill(daily.username)
+    await page.getByLabel('Personal password', { exact: true }).fill(daily.personalPassword)
+    await page.getByLabel('Today’s shared password', { exact: true }).fill(daily.sharedPassword)
+  } else {
+    await page.getByRole('textbox', { name: 'Email' }).fill(email)
+    await page.getByLabel('Password', { exact: true }).fill(password)
+  }
   const [response] = await Promise.all([
     page.waitForResponse(result =>
       result.url().endsWith('/api/session') && result.request().postDataJSON()?.action === 'login',
@@ -627,5 +636,125 @@ test('non-administrators cannot access the roster or change mappings', async ({ 
     const preserved = await db.query('select username from circle_private.daily_login_accounts where user_id=$1',
       [viewer.id])
     expect(preserved.rows).toEqual([{ username }])
+  })
+})
+
+test('daily-login profile saves retry unrelated changes and preserve real conflicts', async ({ browser }) => {
+  test.setTimeout(120000)
+  await disposable(browser, async ({ provision, db, ids, marker }) => {
+    const modes = await db.query('select enabled from circle_private.daily_login_settings where singleton')
+    expect(modes.rows).toEqual([{ enabled: false }])
+    const verifier = await db.query("select pg_get_functiondef('circle_private.verify_daily_password(text,date)'::regprocedure) as definition")
+    const portProbe = createServer().listen(0, '127.0.0.1')
+    await once(portProbe, 'listening')
+    const port = portProbe.address().port
+    await new Promise((resolve, reject) => portProbe.close(error => error ? reject(error) : resolve()))
+    const origin = `http://127.0.0.1:${port}`
+    const child = spawn(process.execPath, ['scripts/dev.mjs'], {
+      env: { ...process.env, CIRCLE_ORIGIN: origin, CIRCLE_HOST: '127.0.0.1', PORT: String(port), VITE_CIRCLE_DAILY_LOGIN: 'true' },
+      stdio: 'ignore',
+    })
+    const stopped = once(child, 'exit')
+    const contexts = []
+    const sharedPassword = 'Fictional-Browser-Phase4-Gate!'
+    try {
+      await expect.poll(async () => (await fetch(origin).catch(() => null))?.status, { timeout: 15000 }).toBe(200)
+      await db.query(`create or replace function circle_private.verify_daily_password(password text, shanghai_day date)
+        returns boolean language sql stable set search_path = '' as $$
+        select password = 'Fictional-Browser-Phase4-Gate!' and shanghai_day = (now() at time zone 'Asia/Shanghai')::date $$`)
+      await db.query('update circle_private.daily_login_settings set enabled=true where singleton')
+      const signedIn = {}
+      for (const role of ['administrator', 'editor', 'viewer']) {
+        const username = `phase4-${role}-${marker}`
+        const personalPassword = `Fictional-Phase4-${role}-${marker}!`
+        const account = await provision(role, { personalPassword })
+        await db.query('insert into circle_private.daily_login_accounts (user_id, username) values ($1,$2)', [account.id, username])
+        const context = await browser.newContext()
+        contexts.push(context)
+        const page = await context.newPage()
+        const revisions = new Set()
+        page.on('websocket', socket => {
+          if (!socket.url().includes('/realtime/')) return
+          socket.on('framereceived', ({ payload }) => {
+            if (typeof payload !== 'string') return
+            const frame = JSON.parse(payload)
+            const event = Array.isArray(frame) ? frame[3] : frame.event
+            const data = (Array.isArray(frame) ? frame[4] : frame.payload)?.data
+            if (event === 'postgres_changes' && data?.table === 'circle_revision' && data.record)
+              revisions.add(String(data.record.revision))
+          })
+        })
+        const token = await login(page, account.email, { origin, username, personalPassword, sharedPassword })
+        signedIn[role] = { page, token, revisions }
+      }
+      const { administrator, editor, viewer } = signedIn
+      const adminPage = administrator.page
+      const editPage = editor.page
+      const viewPage = viewer.page
+      expect(await button(editPage, 'Accounts').count()).toBe(0)
+      expect(await button(viewPage, 'Accounts').count()).toBe(0)
+      await expect(button(adminPage, 'Accounts')).toBeVisible()
+
+      await command(adminPage, `/add #name: Fictional Cedar ${marker} #id: ${ids[0]} #room: Start #phone: 000-000-0000`)
+      await command(adminPage, `/add #name: Fictional Birch ${marker} #id: ${ids[1]} #room: Start`)
+      await openById(editPage, ids[0])
+      await expect(editPage.getByRole('dialog')).not.toContainText('000-000-0000')
+      await button(editPage, 'Edit profile').click()
+      await expect(editPage.locator('[name=phone], #del')).toHaveCount(0)
+      await editPage.locator('[name=room]').fill('Editor room')
+      await command(adminPage, `/update ${ids[1]} #room: Administrator room`)
+      let revision = (await db.query('select revision::text from public.circle_revision')).rows[0].revision
+      await expect.poll(() => editor.revisions.has(revision), { timeout: 12000 }).toBe(true)
+      await expect(editPage.locator('.sync-line')).toContainText('Updates are waiting')
+
+      const responses = []
+      editPage.on('response', response => {
+        if (response.url().endsWith('/rest/v1/rpc/circle_apply')) responses.push(response.status())
+      })
+      await button(editPage, 'Save profile').click()
+      await expect(editPage.getByRole('dialog')).toContainText('Editor room')
+      expect(responses).toEqual([409, 200])
+      revision = (await db.query('select revision::text from public.circle_revision')).rows[0].revision
+      await expect.poll(() => administrator.revisions.has(revision), { timeout: 12000 }).toBe(true)
+      await openById(adminPage, ids[0])
+      await expect(adminPage.getByRole('dialog')).toContainText('Editor room')
+      await expect(adminPage.getByRole('dialog')).toContainText('000-000-0000')
+      await button(adminPage, 'Close').click()
+
+      await button(editPage, 'Edit profile').click()
+      await editPage.locator('[name=room]').fill('Unsaved draft')
+      await command(adminPage, `/update ${ids[0]} #room: Winning room`)
+      await expect(editPage.locator('.sync-line')).toContainText('Updates are waiting')
+      await button(editPage, 'Save profile').click()
+      await expect(editPage.locator('dialog [role=alert]')).toContainText('Someone else saved changes')
+      await expect(editPage.locator('[name=room]')).toHaveValue('Unsaved draft')
+      expect(responses).toEqual([409, 200, 409])
+      await button(editPage, 'Close').click()
+      await openById(editPage, ids[0])
+      await expect(editPage.getByRole('dialog')).toContainText('Winning room')
+
+      await openById(viewPage, ids[0])
+      await expect(viewPage.getByRole('dialog')).toContainText('Winning room')
+      await expect(viewPage.getByRole('dialog')).not.toContainText('000-000-0000')
+      await expect(button(viewPage, 'Edit profile')).toHaveCount(0)
+      const target = await db.query('select id from public.people where student_id=$1', [ids[0]])
+      const current = await db.query('select revision::text from public.circle_revision')
+      const protectedAttempt = await viewPage.request.post(process.env.VITE_SUPABASE_URL + '/rest/v1/rpc/circle_apply', {
+        headers: { apikey: process.env.VITE_SUPABASE_PUBLISHABLE_KEY, Authorization: 'Bearer ' + viewer.token },
+        data: { expected_revision: current.rows[0].revision, changes: {
+          people: [{ id: target.rows[0].id, operation: 'upsert', english_name: 'Unauthorized', room: 'Denied' }],
+        } },
+      })
+      expect(protectedAttempt.status()).toBe(403)
+      expect((await protectedAttempt.json()).code).toBe('PT403')
+      expect((await db.query('select room from public.people where id=$1', [target.rows[0].id])).rows)
+        .toEqual([{ room: 'Winning room' }])
+    } finally {
+      await Promise.all(contexts.map(context => context.close()))
+      child.kill()
+      await stopped
+      await db.query('update circle_private.daily_login_settings set enabled=false where singleton')
+      await db.query(verifier.rows[0].definition)
+    }
   })
 })

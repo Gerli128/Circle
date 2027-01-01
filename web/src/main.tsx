@@ -2,6 +2,7 @@ import { createClient } from '@supabase/supabase-js'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { mountDirectory } from './directory.mjs'
+import { saveDirectoryChanges } from './directory-save.mjs'
 import './circle.css'
 
 type Session = { accessToken: string; expiresAt: number; userId: string; dailyExpiresAt?: number }
@@ -15,7 +16,7 @@ type DailyLoginAccount = {
   username: string | null
   email_confirmed: boolean
 }
-type Snapshot = { revision: string; people: unknown[]; notes: unknown[]; relationships: unknown[]; groups?: unknown[] }
+type Snapshot = { revision: string; people: { id: string }[]; notes: unknown[]; relationships: unknown[]; groups?: unknown[] }
 
 const url = import.meta.env.VITE_SUPABASE_URL
 const publishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY
@@ -41,18 +42,24 @@ async function sessionRequest(action: string, input: Record<string, string> = {}
   return navigator.locks ? navigator.locks.request('circle-session', request) : request()
 }
 
-function rpcMessage(code = '', detail?: string) {
-  return code === 'PT409' ? 'Someone else saved changes. Copy any edits you need, then cancel and reopen the record.'
+function rpcMessage(code = '', detail?: string, status?: number) {
+  return code === 'PT409' ? 'Someone else saved changes while this draft was open. Copy your edits, close or cancel the draft, then reopen the latest record.'
+      : status === 401 || ['PGRST301', 'PGRST303', 'PT401'].includes(code) ? 'Your session is no longer valid. Copy your edits and sign in again.'
       : code === '23505' ? 'That student ID, pair or group name is already in use.'
       : ['23502', '23503', '23514', '22P02', '22003'].includes(code) ? 'A value or reference is invalid. Check the form and try again.'
-      : code?.startsWith('PT4') && detail ? detail : 'Circle could not complete the request. Try again.'
+      : code?.startsWith('PT4') && detail ? detail
+      : status === 403 || ['PT403', '42501'].includes(code) ? 'You do not have permission to make this change. Check your Circle access.'
+      : 'Circle could not complete the request. Try again.'
 }
+
+const unknownSave = 'Circle could not confirm the save. Check the latest record before retrying.'
 
 async function rpc<T>(name: string, args = {}): Promise<T> {
   if (!client) throw new Error('Circle is not configured.')
-  const { data, error } = await client.rpc(name, args)
+  const { data, error, status } = await client.rpc(name, args)
   if (error) {
-    const message = rpcMessage(error.code,error.message)
+    const message = name === 'circle_apply' && (status === 0 || status >= 500)
+      ? unknownSave : rpcMessage(error.code, error.message, status)
     throw Object.assign(new Error(message), { code: error.code })
   }
   return data as T
@@ -205,41 +212,50 @@ function Directory({ role, userId, checkAccess }: { role: Role; userId: string; 
         }
         return photos.get(key)
       },
-      async apply(expected_revision: string, changes: {people: unknown[]}, photo?: Blob) {
+      async apply(revision: string, changes: { people: unknown[] }, photo: Blob | undefined, baseline: Snapshot['people']) {
         let committed: string
+        const loadSnapshot = () => rpc<Snapshot>('circle_snapshot')
         try {
+          let image: string | undefined
           if (photo) {
             if (changes.people.length !== 1) throw new Error('Choose one profile for the photo.')
-            const data = await new Promise<string>((resolve, reject) => {
+            image = await new Promise<string>((resolve, reject) => {
               const reader = new FileReader()
               reader.onload = () => resolve(String(reader.result).split(',')[1])
-              reader.onerror = reject
+              reader.onerror = () => reject(new Error('The photo could not be read. Choose the file again.'))
               reader.readAsDataURL(photo)
             })
+          }
+          const write = async (expected_revision: string) => {
+            if (disposed || session?.userId !== userId)
+              throw new Error('Your session is no longer valid. Copy your edits and sign in again.')
+            if (!image) return rpc<string>('circle_apply', { expected_revision, changes })
             const response = await fetch('/api/rpc/circle_apply', {
               method: 'POST',
-              headers: { Authorization: 'Bearer '+session?.accessToken, 'Content-Type': 'application/json' },
-              body: JSON.stringify({profile: changes.people[0], revision: expected_revision, image: data}),
+              headers: { Authorization: 'Bearer ' + session?.accessToken, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ profile: changes.people[0], revision: expected_revision, image }),
+            }).catch(() => { throw new Error(unknownSave) })
+            const result = (await response.json().catch(() => null)) ?? {}
+            if (response.ok && typeof result.revision === 'string') return result.revision
+            const cleanupPending = result.cleanupPending ?? (result.code === 'PT409')
+            const message = result.code === 'UPLOAD' ? 'The photo could not be uploaded. Check your connection and Circle access.'
+              : result.code === 'UNKNOWN' || response.ok || response.status >= 500 ? unknownSave
+              : response.status === 400 && !result.code ? 'The photo could not be saved. Choose a valid photo and try again.'
+              : rpcMessage(result.code, result.message, response.status)
+            throw Object.assign(new Error(message + (cleanupPending ? ' Private photo cleanup could not be confirmed.' : '')), {
+              code: result.code,
+              cleanupPending,
             })
-            const result = await response.json()
-            if (!response.ok) {
-              const message = result.code === 'UPLOAD' ? 'The photo could not be uploaded.'
-                : result.code === 'UNKNOWN' ? 'Save status unknown. Check the latest profile before retrying.'
-                : rpcMessage(result.code)
-              throw new Error(message + (result.cleanupPending ? ' Private photo cleanup could not be confirmed.' : ''))
-            }
-            committed = result.revision
-          } else committed = await rpc<string>('circle_apply', { expected_revision, changes })
+          }
+          committed = await saveDirectoryChanges({ revision, changes, baseline, write, loadSnapshot })
         } catch (error) {
           void reload()
           throw error
         }
-        try {
-          return await rpc<Snapshot>('circle_snapshot')
-        } catch {
-          void reload()
-          throw new Error(`Saved as revision ${committed}. The latest directory could not be loaded yet.`)
-        }
+        const snapshot = await loadSnapshot().catch(() => null)
+        if (snapshot && BigInt(snapshot.revision) >= BigInt(committed)) return snapshot
+        void reload()
+        return { revision: committed }
       },
     })
 

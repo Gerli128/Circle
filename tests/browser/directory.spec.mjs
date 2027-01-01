@@ -444,20 +444,17 @@ test('exact comparison and filtered spreadsheet transactions across two sessions
     ])
     await button(page, 'Edit table').click()
     const major = page.getByLabel('Major row 1', { exact: true })
-    await major.fill('Stale fixture')
+    await major.fill('Fictional chemistry')
     const second = await member('editor')
     await command(second, `/update ${ids[2]} #major: Literature`)
     await button(page, 'Save changes').click()
-    await expect(page.locator('.sync-line')).toContainText(
-      'Someone else saved changes',
-    )
-    await expect(major).toHaveValue('Stale fixture')
+    await expect(page.locator('.sync-line')).toContainText('Saved.')
+    await expect(button(page, 'Edit table')).toBeVisible()
     expect((await rows()).map((row) => row.major)).toEqual([
       null,
-      'Physics',
+      'Fictional chemistry',
       'Literature',
     ])
-    await button(page, 'Cancel').click()
   })
 })
 

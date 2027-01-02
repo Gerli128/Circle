@@ -903,8 +903,13 @@ test('chat moves a profile to Trash and restores the same student ID', async ({b
       await q.press('Enter')
       await expect(page.locator('dialog li')).toContainText(ids[0])
       await saveFrom(page,page.locator('#confirmDisposition'))
+      await expect(page.locator('dialog')).not.toBeVisible()
       await q.fill('/view ' + ids[0])
       await expect(page.locator('#results')).toContainText(action === 'delete' ? 'No matching profiles' : 'Fictional')
+      await button(page, 'Network').click()
+      await page.getByLabel('Find a person').fill(ids[0])
+      await expect(page.locator('.people-list')).toContainText(action === 'delete' ? 'No matches' : ids[0])
+      await button(page, 'Cards').click()
     }
   })
 })

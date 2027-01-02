@@ -6,7 +6,7 @@ import { sortedSearch } from './search-sort.mjs'
 import { day, nextBirthday, shanghaiDay } from './search-dates.mjs'
 import { ageRows, findBirthdays, sortBirthdays } from './search-calendar.mjs'
 import { countryName, profileSearch } from './search-profiles.mjs'
-import { roomKey, roomNumber } from './search-rooms.mjs'
+import { roomKey } from './search-rooms.mjs'
 import { findNetwork, networkMetrics, uniqueConnections } from './search-network.mjs'
 import { findStatistics } from './search-statistics.mjs'
 
@@ -188,7 +188,7 @@ export function structuredSearch(raw, { people, links = [], groups = [], adminis
     if (resolved.message) return resolved
     return { ...sortBirthdays(resolved.people, today, /^desc/i.test(match[2])), chips: resolved.chips }
   }
-  const sorted = sortedSearch(query,people,today,{administrator,custom})
+  const sorted = sortedSearch(query,people,today,{administrator,custom,filter})
   if (sorted) return sorted
   if ((match = /^(?:how many|count)\s+(?:people|students|profiles|residents)(?:\s+(?:(?:are there|are|live)\s+)?(from|in|on)\s+(.+))?$/i.exec(query))) {
     const from = match[1]?.toLowerCase() === 'from'

@@ -180,7 +180,7 @@ export function mountDirectory({
       add = /^(?:\/add|add(?: person)?)(?=\s|$)/i.test(raw)
     if (raw.includes('\0')) throw Error('Invalid command character.')
     if (!add && !/^(?:#|\/?update(?=\s|$))/i.test(raw))
-      throw Error('Unsupported command. Use /add, /update or /compare.')
+      throw Error('Unsupported command. Open Help for the command reference.')
     let body = raw.replace(
       /^(?:\/add|add(?: person)?|\/update|update)(?=\s|$)\s*/i,
       '',
@@ -990,8 +990,8 @@ export function mountDirectory({
         return
       }
       if (commandMode()) {
-        root.innerHTML =
-          '<div class=card-detail><p>Press Enter or ↑ to review changes.</p><small>/add #name: Alex #room: 234<br>/update Alex #room: 235 #notes: Likes chess<br>#Alex #room: 235</small><p id=commandStatus role=alert></p></div>'
+        root.innerHTML = '<div class=card-detail><p>Press Enter or ↑ to review changes. Close to cancel.</p>' +
+          '<p id=commandStatus role=alert></p></div>'
         return
       }
       const request = intent(query)

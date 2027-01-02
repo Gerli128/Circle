@@ -136,24 +136,6 @@ function legacySearch(raw, people) {
       for (const word of tokens(value)) register(word, [p])
     }
   }
-  // Known categories must filter even if nobody currently matches.
-  for (const group of majorGroups) {
-    const ids = new Set(
-      people
-        .filter((p) =>
-          [p.major, p.track].some((v) =>
-            group.some(
-              (alias) =>
-                words(v) === alias ||
-                (alias.includes(' ') &&
-                  (' ' + words(v) + ' ').includes(' ' + alias + ' ')),
-            ),
-          ),
-        )
-        .map((p) => p.id),
-    )
-    for (const alias of group) dict.set(alias, ids)
-  }
   const byStudentId = new Map(
     people.filter((p) => p.sid).map((p) => [p.sid, p]),
   )
@@ -262,6 +244,9 @@ const ageRange = /\b(?:(?:aged?|ages)\s+)?between\s+(?:ages?\s+)?(\d+)\s+and\s+(
 const ageLimit = /\b(?:aged?|ages)\s*:?\s*(?:(at least|at most|over|under|older than|younger than|more than|less than|exactly|>=|<=|>|<|=)\s*)?(-?\d+(?:\.\d+)?)(?:\s+years? old)?\b/gi
 const floorExpression = /\b(?:(ground|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|\d+)(?:st|nd|rd|th)?\s+floor|floor\s*:?\s*(-?\d+))\b/gi
 const explicit = /(?<![\p{L}\p{N}])(国籍|性别|班级|入学年份|专业|方向|中文名|英文名|昵称|生日|出生年份|birth year|entry cohort|cohort|academic track|domestic|phone|nicknames|chinese name|english name|student id|school year|nationality|country|room(?: number)?|class|major|track|gender|nickname|alias|name|birthday|year|id)\s*(?::\s*|\s+(?:is\s+)?)(?:"([^"]+)"|([^\s,"]+))/giu
+const subjects = majorGroups.flat().sort((a,b) => b.length-a.length).join('|')
+const subjectField = new RegExp('(?<!\\S)(major|academic track|track|专业|方向)(?:\\s*:\\s*|\\s+)(' + subjects + ')(?!\\S)', 'gi')
+const subjectPattern = new RegExp('(?<!\\S)(' + subjects + ')(?!\\S)', 'gi')
 const genderPattern = new RegExp('(?:^|(?<=\\s))(' + genderGroups.flat().join('|') + ')(?=\\s|$)', 'gi')
 const connector = /[()]|"[^"]*"|\bbetween\s+(?:ages?\s+)?\d+\s+and\s+\d+\b|\b(?:and|or|not)\b/gi
 
@@ -300,15 +285,18 @@ function partsOf(text, people, today, {administrator, custom = [], strict}) {
     })
   }
   const invalid = (source, message) => ({ source, message })
-  const compare = (source, field, value, label = source) => ({
-    key: field, value: normalize(categoryLabel(field, value)),
-    description: ({country:'Country', year:'School year', group:'Class', gender:'Gender', major:'Major', track:'Track'})[field]
-      ? ({country:'Country', year:'School year', group:'Class', gender:'Gender', major:'Major', track:'Track'})[field] + ' = ' + categoryLabel(field,value) : label,
-    ...atom(source, label, person => {
-    const actual = fieldValue(person, field, today)
-    return actual === null ? null : normalize(categoryLabel(field, actual)) === normalize(categoryLabel(field, value))
-    })
-  })
+  const titles = {country:'Country', year:'School year', group:'Class', gender:'Gender', major:'Major', track:'Track'}
+  const compare = (source, field, value, label = source) => {
+    const expected = categoryLabel(field,value)
+    return {
+      key: field, value: normalize(expected),
+      description: titles[field] ? titles[field] + ' = ' + expected : label,
+      ...atom(source, label, person => {
+        const actual = fieldValue(person, field, today)
+        return actual === null ? null : normalize(categoryLabel(field,actual)) === normalize(expected)
+      }),
+    }
+  }
 
   consume(/custom\s+"([^"]+)"\s*:\s*(?:"([^"]+)"|([^\s,"]+))/gi, (source, name, quoted, bare) => {
     const fields = custom.filter(f => normalize(f.name) === normalize(name))
@@ -316,6 +304,10 @@ function partsOf(text, people, today, {administrator, custom = [], strict}) {
     const [{id, kind}] = fields
     const value = quoted ?? bare
     if (!validField(value, kind)) return invalid(source, 'Invalid ' + kind + ' value for ' + name + '.')
+    if (kind === 'number') {
+      const decimal = v => String(v).replace(/^(-?)0+(?=\d)/,'$1').replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,'').replace(/^-0$/,'0')
+      return atom(source,source,person => person[id] ? decimal(person[id]) === decimal(value) : null)
+    }
     return compare(source, id, value)
   })
   consume(missing, (source, name) => atom(source, 'Missing ' + normalize(name).replace(/^chinese\b/, 'Chinese').replace(/^english\b/, 'English'), person =>
@@ -355,6 +347,7 @@ function partsOf(text, people, today, {administrator, custom = [], strict}) {
       return month >= 0 ? Number(person.birthday.slice(0, 2)) === month + 1 : person.birthday === value
     })
   }
+  consume(subjectField, (source,field,value) => compare(source, /^(major|专业)$/i.test(field) ? 'major' : 'track', value))
   consume(explicit, (source, label, quoted, unquoted) => {
     const name = normalize(label)
     const key = ({ 'room number': 'room', nationality: 'country', 'chinese name': 'cn', 'english name': 'name' })[name] ?? aliases[name]
@@ -383,13 +376,26 @@ function partsOf(text, people, today, {administrator, custom = [], strict}) {
       return invalid(source, 'Use male or female for gender.')
     return compare(source, key, value, key === 'group' ? 'Class ' + value : source)
   })
-  consume(/(?<!\S)ME(?!\S)/g, source => atom(source, 'Mechanical Engineering (major or track)', person =>
-    [person.major, person.track].some(v => categoryLabel('major', v) === 'Mechanical Engineering')))
+  consume(subjectPattern, source => {
+    if (normalize(source) === 'me' && source !== 'ME') return null
+    const name = categoryLabel('major',source)
+    const group = majorGroups.find(group => group.includes(words(source)))
+    const matching = new Set(people.filter(p => [p.major,p.track].some(v =>
+      group.some(alias =>
+        words(v) === alias || alias.includes(' ') && (' ' + words(v) + ' ').includes(' ' + alias + ' ')
+      ))).map(p => p.id))
+    return atom(source, name + ' (major or track)', p => matching.has(p.id) ? true : p.major || p.track ? false : null)
+  })
   consume(genderPattern, (source, value) => compare(source, 'gender', value, categoryLabel('gender', value)))
   const demonyms = new RegExp('(?<!\\S)(' + [...Object.keys(countries), ...Object.values(countries)].join('|') + ')(?!\\S)', 'gi')
   consume(demonyms, (source, value) => compare(source, 'country', value, countryName(value)))
+  if (/[=<>]/.test(rest)) return [invalid(rest, 'Use field:value for equality or an age comparison.')]
   if (rest.includes(':')) return [invalid(rest, 'Unsupported field or missing value in “' + rest.trim() + '”.')]
+  const position = rest.search(/\S/)
   rest = rest.trim()
+  if (/(?:^|\s)(?:room|birthday|name|born)$/i.test(rest))
+    return [invalid(rest, 'Enter a value for “' + rest + '”.')]
+  if (strict && rest) return [invalid(rest, 'Unresolved deletion filter “' + rest + '”. Use field:value.')]
   if (rest && tokens(rest).some(token => !fillers.has(token))) {
     if (/(?:^|\s)\d{3}(?=\s|$)/.test(rest)) {
       for (const value of rest.match(/(?<!\S)\d{3}(?!\S)/g)) {
@@ -402,10 +408,9 @@ function partsOf(text, people, today, {administrator, custom = [], strict}) {
     const knownCountry = [...Object.values(countries), ...people.map(person => person.country)]
       .find(country => country && normalize(country) === bare)
     if (knownCountry) return [...parts, compare(rest, 'country', knownCountry, knownCountry)]
-    if (strict) return [invalid(rest,'Use explicit field:value filters instead of “' + rest + '”.')]
     const legacy = legacySearch(rest, people)
     if (legacy.unknown.length) return [invalid(rest, 'No recognized criteria for “' + legacy.unknown.join(', ') + '”. See Help for supported searches.')]
-    if (legacy.terms.length) parts.push(atom(rest, legacy.terms.join(' · '), legacy.test))
+    if (legacy.terms.length) parts.push({ ...atom(rest, legacy.terms.join(' · '), legacy.test), position })
   }
   return parts.sort((a,b) => a.position - b.position)
 }
@@ -413,8 +418,9 @@ function partsOf(text, people, today, {administrator, custom = [], strict}) {
 export function profileSearch(raw, people, today = shanghaiDay(new Date()), options = {}) {
   const text = raw.trim().replace(/[?？!]+$/, '').replace(/[“”]/g, '"')
   const exact = exactPeople(people, text.replace(/^"|"$/g, ''))
-  if (exact.length) return { test: person => exact.includes(person), terms: [text] }
-  const query = text.replace(/\.$/, '')
+  if (!options.strict && exact.length) return { test: person => exact.includes(person), terms: [text] }
+  const query = text.replace(/\.$/, '').replace(/"[^"]*"|[^"]+/g, chunk =>
+    chunk.startsWith('"') ? chunk : chunk.normalize('NFKC').replace(/[,/\s]+/g,' ')).trim()
   if (!query) return { test: () => true, terms: [] }
   const fail = message => ({ test: () => false, terms: [], message })
   if ((query.match(/"/g)?.length ?? 0) % 2) return fail('Close the quoted search value.')
@@ -447,6 +453,7 @@ export function profileSearch(raw, people, today = shanghaiDay(new Date()), opti
   }
   const error = append(query.length)
   if (error) return fail(error)
+  if (input.length > 256) return fail('Use at most 256 filter terms, operators and parentheses.')
   if (!input.length) return fail('No recognized criteria. Enter a profile filter.')
   try {
     const tree = expression(input)

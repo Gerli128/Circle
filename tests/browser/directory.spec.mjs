@@ -670,6 +670,19 @@ test('daily-login profile saves retry unrelated changes and preserve real confli
         contexts.push(context)
         const page = await context.newPage()
         const revisions = new Set()
+        if (role === 'editor') await page.addInitScript(() => {
+          window.WebSocket = class extends WebSocket {
+            constructor(...args) {
+              super(...args)
+              this.addEventListener('message', event => {
+                if (typeof event.data === 'string' && event.data.includes('postgres_changes') &&
+                    event.data.includes('circle_revision')) {
+                  window.replayRevision = () => this.dispatchEvent(new MessageEvent('message', { data: event.data }))
+                }
+              })
+            }
+          }
+        })
         page.on('websocket', socket => {
           if (!socket.url().includes('/realtime/')) return
           socket.on('framereceived', ({ payload }) => {
@@ -682,7 +695,7 @@ test('daily-login profile saves retry unrelated changes and preserve real confli
           })
         })
         const token = await login(page, account.email, { origin, username, personalPassword, sharedPassword })
-        signedIn[role] = { page, token, revisions }
+        signedIn[role] = { page, token, revisions, credentials: { origin, username, personalPassword, sharedPassword } }
       }
       const { administrator, editor, viewer } = signedIn
       const adminPage = administrator.page
@@ -746,6 +759,27 @@ test('daily-login profile saves retry unrelated changes and preserve real confli
       expect((await protectedAttempt.json()).code).toBe('PT403')
       expect((await db.query('select room from public.people where id=$1', [target.rows[0].id])).rows)
         .toEqual([{ room: 'Winning room' }])
+
+      // Age only this device. Replaying a captured Realtime frame after
+      // unmount must neither restore the profile nor start another read.
+      const sid = JSON.parse(Buffer.from(editor.token.split('.')[1], 'base64url')).session_id
+      await db.query(`insert into circle_private.session_activity values
+        ($1,now()-interval '301 seconds',now()-interval '301 seconds')
+        on conflict (session_id) do update set last_input=excluded.last_input`, [sid])
+      await editPage.evaluate(() => {
+        window.dispatchEvent(new Event('pagehide'))
+        window.dispatchEvent(new Event('pageshow'))
+      })
+      await expect(editPage.getByLabel('Personal password')).toBeVisible()
+      let reads = 0
+      editPage.on('request', request => { if (request.url().endsWith('/circle_snapshot')) reads++ })
+      await editPage.evaluate(() => window.replayRevision())
+      await expect(editPage.locator('dialog,#app')).toHaveCount(0)
+      await expect(editPage.getByLabel('Today’s shared password')).toBeVisible()
+      expect(reads).toBe(0)
+      await expect(button(adminPage, 'Accounts')).toBeVisible()
+      await expect(viewPage.getByRole('dialog')).toContainText('Winning room')
+      await login(editPage, null, editor.credentials)
     } finally {
       await Promise.all(contexts.map(context => context.close()))
       child.kill()

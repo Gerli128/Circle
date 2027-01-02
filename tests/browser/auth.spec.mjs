@@ -211,3 +211,30 @@ test('back and forward after a suspended session cannot reveal the previous dire
   await expect(page.getByText('Sign in', { exact: true })).toBeEnabled()
   await expect(page.locator('#app')).toHaveCount(0)
 })
+
+test('trusted clicks, wheel scrolling and typing sustain a session over multiple idle periods', async ({ page, context }) => {
+  const state = await idleFixture(context, page)
+  const inputs = [
+    () => page.getByRole('button', { name: 'Cards', exact: true }).click(),
+    () => page.mouse.wheel(0, 80),
+    () => page.keyboard.press('ArrowDown'),
+  ]
+  for (const [i, interact] of inputs.entries()) {
+    await page.clock.fastForward(240000)
+    await interact()
+    await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('circle-idle:one'))?.version))
+      .toBe(new Date(Date.parse('2026-12-27T10:00:00Z') + (i + 1) * 240000).toISOString())
+    await expect(page.locator('#app')).toBeVisible()
+  }
+  expect(state.reports).toBe(3)
+  await page.clock.fastForward(300000)
+  await expect(page.getByLabel('Username')).toBeVisible()
+})
+
+test('a suspended page checks elapsed time before processing the first click', async ({ page, context }) => {
+  const state = await idleFixture(context, page)
+  await page.clock.setSystemTime(new Date('2026-12-27T10:05:00Z'))
+  await page.mouse.click(100, 100)
+  await expect(page.getByLabel('Username')).toBeVisible()
+  expect(state.reports).toBe(0)
+})

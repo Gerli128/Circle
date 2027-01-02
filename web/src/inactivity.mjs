@@ -18,7 +18,7 @@ export function watchIdle(initial, report, expire) {
   let version = initial.idle.version
   let until = initial.until
   let stopped = false
-  let timer, trailing, pending, sending = false, nextSend = 0
+  let timer, trailing, pending, lastSentInput, sending = false, nextSend = 0
   const controller = new AbortController()
   const options = { signal: controller.signal, capture: true }
   function sharedState() {
@@ -54,6 +54,7 @@ export function watchIdle(initial, report, expire) {
       return
     }
     const at = pending
+    lastSentInput = at
     pending = undefined
     nextSend = now + 1100
     sending = true
@@ -84,7 +85,9 @@ export function watchIdle(initial, report, expire) {
       return
     }
     if (!document.hidden && !document.documentElement.classList.contains('concealed') && meaningful(event)) {
-      pending = Date.now()
+      const at = Date.now()
+      if (at === lastSentInput) return
+      pending = at
       void send()
     }
   }

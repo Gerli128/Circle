@@ -33,7 +33,7 @@ export function mountThreeD(shell, open, onFailure) {
         a, b, type: tags.some(tag => tag.toLowerCase() === 'conflict') ? 'Conflict' : type, level,
       }))
       const key = JSON.stringify([ids, edges])
-      const viewKey = JSON.stringify([state.mode, state.selected, state.group, state.type, state.level, state.second,
+      const viewKey = JSON.stringify([state.mode, state.selected, state.group, state.types, state.second,
         state.hideIsolates, state.between, state.mutual, state.attributes])
       const refit = viewKey !== previousView
       previousView = viewKey

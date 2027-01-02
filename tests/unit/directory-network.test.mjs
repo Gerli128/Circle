@@ -14,7 +14,7 @@ const people = [
   { id:'f', name:'Jules' },
   { id:'g', name:'No ties', room:'A-253' },
 ]
-const tie = (a, b, level, tags = []) => ({ a, b, level, tags })
+const tie = (a, b, level, tags = []) => ({ a, b, legacyLevel: level, tags: tags.includes('Conflict') ? tags : ['Friend', ...tags] })
 const links = [
   tie('a','b',5,['Chess']), tie('a','c',5,['Chess','Study']), tie('b','c',5),
   tie('d','e',5), tie('d','f',5), tie('e','f',5),
@@ -40,9 +40,9 @@ test('group suggestions separate two strong triangles and exclude profile-only t
   const focused = networkView(people, links, groups, suggested, { ...state, mode:'person', selected:'a', mutual:'b' })
   assert.deepEqual(ids(focused.people), ['a','b','c'])
   assert.deepEqual([...focused.direct], ['c'])
-  const room = networkView(people, links, groups, suggested, { ...state, type:'Roommates',level:5 })
-  assert.equal(room.links.length, 3)
-  assert.ok(room.links.every(link => link.derived && link.level === 0))
+  const room = networkView(people, links, groups, suggested, { ...state, types:['Roommate'] })
+  assert.deepEqual(room.links, [])
+  assert.equal(derivedConnections(people,'Roommates').length, 3)
 })
 
 test('structured queries resolve aliases, dates, limits, groups and ambiguous names', () => {
@@ -81,4 +81,22 @@ test('nicknames are searchable with ID precedence and persisted separately from 
   assert.equal(changes.people[0].nicknames, 'Lex, A.J.')
   assert.equal(changes.notes[0].note_text, 'Separate text')
   assert.equal(changes.groups[0].member_ids, 'a,b,c')
+})
+
+test('all seven labels share one pair, OR filters and label removal preserve the rest', async () => {
+  const { editLabels, relationshipTypes } = await import('../../web/src/social.mjs')
+  const all = ['Friend','Acquaintance','Roommate','Partner','Ex-partner','Family','Conflict']
+  assert.deepEqual(relationshipTypes, all)
+  const tags = all.reduce((before, type) => editLabels(before,type.toLowerCase()), [])
+  assert.deepEqual(tags, all)
+  assert.throws(() => editLabels(tags,'friend'), /already/)
+  assert.throws(() => editLabels([], 'Classmate'), /Choose/)
+  assert.throws(() => editLabels(['Friend'], null, 'Friend'), /at least one/)
+  const pair = { a:'a', b:'b', tags:editLabels(tags,null,'Roommate') }
+  for (const type of all) {
+    const view = networkView(people,[pair],[],[],{...state,types:[type]})
+    assert.equal(view.links.length, type === 'Roommate' ? 0 : 1)
+  }
+  assert.deepEqual(networkView(people,[pair],[],[],{...state,types:['Roommate','Friend','Conflict']}).links,
+    [{...pair,crossing:false}])
 })

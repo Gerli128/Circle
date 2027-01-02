@@ -66,9 +66,11 @@ export function fromSnapshot(snapshot) {
       id: row.id,
       a: row.person_a_id,
       b: row.person_b_id,
-      tags: row.tags ?? (row.relationship_type ? [row.relationship_type] : []),
-      type: row.relationship_type ?? row.tags?.[0] ?? 'Recorded',
-      level: String(row.closeness),
+      tags: row.classifications ?? [],
+      type: row.classifications?.[0] ?? 'Unclassified',
+      level: 3, // Uniform spring and stroke parameters in both renderers.
+      legacyLevel: row.closeness,
+      legacy: [...new Set([...(row.tags ?? []), row.relationship_type].filter(Boolean))],
       description: row.description ?? '',
       author: row.author_id,
     })),
@@ -86,8 +88,7 @@ function relationship(link) {
   const [person_a_id, person_b_id] = [link.a, link.b].sort()
   return {
     id: link.id, person_a_id, person_b_id,
-    ...(link.tags ? { tags: labels(link.tags.join(',')).join(', ') } : { relationship_type: link.type }),
-    closeness: link.level, description: link.description || null,
+    classifications: link.tags.join(', '), description: link.description || null,
   }
 }
 

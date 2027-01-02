@@ -1,13 +1,13 @@
 import { labels, normalize } from './social.mjs'
 
 export const palette = {
-  Friends: '#58d6ac',
-  Dating: '#ff7db3',
-  Roommates: '#78aaff',
-  Classmates: '#edbe64',
+  Friend: '#58d6ac',
+  Partner: '#ff7db3',
+  Roommate: '#78aaff',
+  'Ex-partner': '#edbe64',
   Family: '#bf94ff',
   Conflict: '#ff674d',
-  Acquaintances: '#a2afb7',
+  Acquaintance: '#a2afb7',
 }
 
 export function components(ids, edges) {

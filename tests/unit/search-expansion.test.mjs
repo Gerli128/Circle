@@ -20,7 +20,7 @@ const people = [
   { id: 'g', name: 'Rowan Bell', group: '201', room: '201 / 202' },
   { id: 'h', name: 'Alder Brook', year: '2028', birthday: '04-01', birthYear: '2028' },
 ]
-const link = (a, b, level = 5, tags = []) => ({ a, b, level, tags })
+const link = (a, b, level = 5, tags = []) => ({ a, b, legacyLevel: level, tags: tags.includes('Conflict') ? tags : ['Friend', ...tags] })
 const links = [
   link('a', 'b', 5, ['Chess', 'Study']), link('b', 'a', 4, ['Travel']),
   link('a', 'c'), link('b', 'c'), link('d', 'e'), link('d', 'f'), link('e', 'f'),

@@ -129,6 +129,7 @@ test('two browsers share edits and prevent a stale table draft from overwriting 
     await right.getByLabel('Network view').selectOption('full')
     await expect(right.locator('.graph-info')).toContainText('No connections recorded')
     await left.getByRole('button', { name: '＋ Connection' }).click()
+    await left.locator('#connection [value=Friend]').check()
     await left.getByRole('button', { name: 'Save connection' }).click()
     await expect(left.getByText('Saved.', { exact: true })).toBeVisible()
 
@@ -147,14 +148,14 @@ test('two browsers share edits and prevent a stale table draft from overwriting 
     await search.fill(otherName)
     await left.getByRole('button', { name: 'Open full profile' }).click()
     await left.locator('dialog [data-action=edge]').click()
-    await left.locator('#connection [name=tags]').fill('Family')
-    await left.locator('#connection [name=level]').selectOption('4')
+    await left.locator('#connection [value=Family]').check()
+    await left.locator('#connection [value=Friend]').uncheck()
     await saveFrom(left, left.getByRole('button', {name:'Save connection'}))
     await right.click('#filters')
-    await right.getByLabel('Relationship type').selectOption('Family')
+    await right.locator('.graph-panel [value=Family]').check()
     await expect(right.locator('.graph-info')).toContainText('1 connection')
     await left.getByRole('button', { name: 'Open full profile' }).click()
-    await left.getByRole('button', {name:'Close friends · 4/5 · Family'}).click()
+    await left.getByRole('button', {name:'Family'}).click()
     left.once('dialog', dialog=>dialog.accept())
     await saveFrom(left, left.locator('#del'))
     await expect(right.locator('.graph-info')).toContainText('No connections recorded')
@@ -458,7 +459,7 @@ test('exact comparison and filtered spreadsheet transactions across two sessions
   })
 })
 
-test('aliases, optional tags and overlapping manual groups persist between signed-in browsers', async ({ browser }) => {
+test('aliases, multiple labels and overlapping manual groups persist between signed-in browsers', async ({ browser }) => {
   await disposable(browser, async ({ member, ids, marker, db }) => {
     const editor = await member('editor')
     const second = await member('editor')
@@ -471,13 +472,13 @@ test('aliases, optional tags and overlapping manual groups persist between signe
     try {
       await command(editor, `/add #name: ${firstName} #id: ${ids[0]} #nicknames: ${nickname} #room: A-253 #country: Japan #year: 2025`)
       await command(editor, `/add #name: ${secondName} #id: ${ids[1]} #room: A-253`)
-      await command(editor, `/update ${nickname} #relationship: ${ids[1]} #closeness: 4 #tags: Chess, Music #note: Fictional observation`)
+      await command(editor, `/update ${nickname} #relationship: ${ids[1]} #labels: Friend, Roommate #note: Fictional observation`)
       const search = second.getByLabel('Search or command')
       await search.fill(nickname)
       await expect(second.getByRole('button', { name: 'Open full profile' })).toBeVisible({ timeout: 20000 })
       await search.fill(`Who is ${nickname} roommates with?`)
       await expect(second.locator('.result-row')).toContainText(secondName)
-      await search.fill(`Show ${nickname}'s close friends`)
+      await search.fill(`Show ${nickname}'s friends`)
       await expect(second.locator('.result-row')).toContainText(secondName)
 
       await button(editor, 'Network').click()
@@ -504,7 +505,7 @@ test('aliases, optional tags and overlapping manual groups persist between signe
       await button(second, 'Cards').click()
       await openById(second, ids[0])
       await expect(second.locator('dialog')).toContainText('Fictional observation')
-      await expect(second.locator('dialog')).toContainText('Chess, Music')
+      await expect(second.locator('dialog')).toContainText('Friend, Roommate')
       await button(second, 'Edit profile').click()
       await second.getByLabel('Nicknames').fill(nickname + ', Other Alias')
       await saveFrom(second, button(second, 'Save profile'))

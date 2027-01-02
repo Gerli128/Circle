@@ -151,7 +151,7 @@ export function structuredSearch(raw, { people, links = [], groups = [], adminis
       const level = { 'very close': 5, close: 4, casual: 2 }[match[2]?.toLowerCase()] ?? 2
       return { message: 'Recorded ' + (match[2] ? match[2] + ' ' : '') + 'friends of ' + named(person),
         people: peopleByIds(neighbors(links.filter(link =>
-          isFriendship(link) && (level === 2 && match[2] ? +link.level === 2 : +link.level >= level)), person.id)) }
+          isFriendship(link) && (!match[2] || (level === 2 ? +link.legacyLevel === 2 : +link.legacyLevel >= level))), person.id)) }
     })
   }
   if ((match = /^(?:show\s+)?(?:mutual (friends|connections)(?: of| between)?|(?:people )?connected to both)\s+(.+)$/i.exec(query))) {

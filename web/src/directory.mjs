@@ -6,7 +6,7 @@ import { mountNetwork } from './network.mjs'
 import { help } from './help.mjs'
 import { isCohortComparison, structuredSearch } from './search.mjs'
 import { profileSearch } from './search-profiles.mjs'
-import { closeness, derivedConnections, derivedTypes, isFriendship, labels, normalize, pairKey } from './social.mjs'
+import { connectionTitle, editLabels, relationshipTypes, derivedConnections, isFriendship, labels, normalize, pairKey } from './social.mjs'
 import { validateRows, exactPeople, clipboardRows } from './validation.mjs'
 import {
   directoryChanges,
@@ -164,7 +164,8 @@ export function mountDirectory({
     'add alias': 'appendNicknames',
     relationship: 'relatedPerson',
     connection: 'relatedPerson',
-    closeness: 'closeness',
+    'remove labels': 'removeLabels',
+    labels: 'tags',
     tags: 'tags',
     description: 'relationshipDescription',
     notes: 'newNote',
@@ -228,7 +229,7 @@ export function mountDirectory({
     if (values.nicknames && values.appendNicknames)
       throw Error('Choose whether to replace or append nicknames.')
     if (add) {
-      if (values.relatedPerson || values.closeness || values.tags || values.relationshipDescription)
+      if (values.relatedPerson || values.removeLabels || values.tags || values.relationshipDescription)
         throw Error('Save the new profile first, then add its relationship with /update.')
       if (values.appendNicknames) {
         values.nicknames = values.appendNicknames
@@ -279,18 +280,17 @@ export function mountDirectory({
       throw Error('Include a field to update, e.g. #room: 234.')
     const p = resolve(target, 'profile'), notes = []
     let connection
-    if (values.relatedPerson || values.closeness || values.tags || values.relationshipDescription) {
-      if (!values.relatedPerson || !/^[1-5]$/.test(values.closeness))
-        throw Error('Include #relationship: name and #closeness: 1–5.')
+    if (values.relatedPerson || values.removeLabels || values.tags || values.relationshipDescription) {
+      if (!values.relatedPerson) throw Error('Include #relationship: name or student ID.')
       const peer = resolve(values.relatedPerson, 'peer')
       const existing = links.find(link => pairKey(link.a, link.b) === pairKey(p.id, peer.id))
       connection = {
-        id: existing?.id ?? newId(), a: p.id, b: peer.id, level: values.closeness,
-        tags: values.tags === undefined ? existing?.tags ?? [] : labels(values.tags),
+        id: existing?.id ?? newId(), a: p.id, b: peer.id,
+        tags: editLabels(existing?.tags ?? [], values.tags, values.removeLabels),
         description: values.relationshipDescription ?? existing?.description ?? '',
       }
       validateConnection(connection)
-      for (const key of ['relatedPerson', 'closeness', 'tags', 'relationshipDescription']) delete values[key]
+      for (const key of ['relatedPerson', 'removeLabels', 'tags', 'relationshipDescription']) delete values[key]
     }
     if (values.appendNicknames) {
       values.nicknames = labels([p.nicknames, values.appendNicknames].filter(Boolean).join(',')).join(', ')
@@ -401,8 +401,7 @@ export function mountDirectory({
             .join('') +
           '</div>' +
           (connection ? '<p>Connection with ' + esc(displayName(person(other(connection, p.id)))) +
-            ' · ' + esc(closeness[+connection.level - 1]) + ' (' + esc(connection.level) + '/5)' +
-            (connection.tags.length ? ' · ' + esc(connection.tags.join(', ')) : '') +
+            ' · ' + esc(connectionTitle(connection)) +
             '</p>' + (connection.description ? '<p>' + esc(connection.description) + '</p>' : '') : '') +
           '<button class=primary id=confirmCommand>Confirm ' +
           (add ? 'creation' : 'changes') +
@@ -781,7 +780,7 @@ export function mountDirectory({
     const matching = kind.startsWith('room') ? derivedConnections(people, 'Roommates')
       : kind.startsWith('class') ? derivedConnections(people, 'Classmates')
       : kind.startsWith('friend') ? links.filter(isFriendship)
-      : kind === 'connected' ? links : links.filter(link => link.tags.some(tag => norm(tag) === 'dating'))
+      : kind === 'connected' ? links : links.filter(link => link.tags.some(tag => norm(tag) === 'partner'))
     const peers = new Set(matching.filter(link => link.a === person.id || link.b === person.id)
       .map(link => other(link, person.id)))
     return { test: candidate => peers.has(candidate.id) }
@@ -964,7 +963,7 @@ export function mountDirectory({
     ).join('') + '</dl>' : ''
     const connections = answer.connections?.length ? '<ul class=search-connections>' + answer.connections.map(link =>
       '<li><button data-action=profile data-id="' + esc(link.a) + '">' + esc(displayName(person(link.a))) +
-      '</button> <span>' + esc(closeness[+link.level - 1]) + '</span> <button data-action=profile data-id="' +
+      '</button> <span>' + esc(connectionTitle(link)) + '</span> <button data-action=profile data-id="' +
       esc(link.b) + '">' + esc(displayName(person(link.b))) + '</button></li>'
     ).join('') + '</ul>' : ''
     return '<div class=card-detail><p>' + esc(answer.message) + '</p>' + renderSearchChips(answer.chips) +
@@ -1072,7 +1071,7 @@ export function mountDirectory({
       drawTable(root)
       return
     }
-    network ??= mountNetwork(root, focusId, canEdit, profile, id => edge(null, id), editGroup, groupFocus)
+    network ??= mountNetwork(root, focusId, canEdit, profile, id => edge(null, id), editGroup, groupFocus, edge)
     network.receive(people, links, groups)
   }
   function show(html, id = '') {
@@ -1148,8 +1147,7 @@ export function mountDirectory({
           '</button> <button data-action=edge data-id="' +
           esc(l.id) +
           '">' +
-          esc(closeness[+l.level - 1]) +
-          ' · ' + esc(l.level) + '/5' + (l.tags.length ? ' · ' + esc(l.tags.join(', ')) : '') +
+          esc(connectionTitle(l)) +
           '</button></p>',
       )
       .join('')
@@ -1367,11 +1365,8 @@ export function mountDirectory({
   function validateConnection(link) {
     if (!person(link.a) || !person(link.b) || link.a === link.b)
       throw Error('Choose two different people.')
-    if (!/^[1-5]$/.test(link.level)) throw Error('Choose a closeness from 1 to 5.')
-    if (link.tags.some(tag => derivedTypes.some(type => [norm(type), norm(type).slice(0, -1)].includes(norm(tag)))))
-      throw Error('Roommates and classmates come from profile fields.')
-    if (link.tags.length > 12 || link.tags.some(tag => [...tag].length > 60 || /[\p{Cc}]/u.test(tag)))
-      throw Error('Enter up to 12 tags with at most 60 characters each.')
+    if (!link.tags.length || link.tags.some(tag => !relationshipTypes.includes(tag)))
+      throw Error('Choose at least one relationship label.')
     if ([...link.description].length > 4000) throw Error('Use at most 4000 characters in the description.')
   }
   function edge(id, a) {
@@ -1379,30 +1374,32 @@ export function mountDirectory({
     const link = links.find(item => item.id === id)
     const first = link?.a || a || people[0].id
     const second = link?.b || people.find(p => p.id !== first).id
+    const history = link?.legacyLevel ? '<p>Legacy record · ' +
+      esc([...link.legacy, link.legacyLevel + '/5'].join(' · ')) + '</p>' : ''
     if (!canEdit && link) {
       show('<h2>Connection</h2><p>' + esc(displayName(person(first))) + ' · ' + esc(displayName(person(second))) +
-        '</p><p>' + esc(closeness[+link.level - 1]) + ' · ' + esc(link.level) + '/5</p>' +
-        '<p>' + esc(link.tags.join(', ')) + '</p><p>' + esc(link.description) + '</p>')
+        '</p><p>' + esc(connectionTitle(link)) + '</p>' + history + '<p>' + esc(link.description) + '</p>')
       return
     }
     if (!canEdit) return
     show('<h2>Connection</h2><form id=connection><label>Person A<select name=a>' +
       choose(first) + '</select></label><label>Person B<select name=b>' + choose(second) +
-      '</select></label><label>Closeness<select name=level>' +
-      opts(closeness.map((name, index) => [String(index + 1), (index + 1) + ' · ' + name]), link?.level ?? '3') +
-      '</select></label><label>Tags (optional)<input name=tags placeholder="Separate with commas" value="' +
-      esc(link?.tags.join(', ')) + '"></label><label>Description<textarea name=description maxlength=4000>' +
+      '</select></label>' + history + '<fieldset><legend>Relationship labels</legend>' +
+      relationshipTypes.map(type => '<label><input type=checkbox name=tags value="' + type + '" ' +
+        (link?.tags.includes(type) ? 'checked' : '') + '> ' + type + '</label>').join('') +
+      '</fieldset><label>Connection notes (optional)<textarea name=description maxlength=4000>' +
       esc(link?.description) + '</textarea></label><p id=connectionError role=alert></p>' +
       '<button class=primary>Save connection</button> ' +
       (link && (administrator || link.author === userId) ? '<button type=button id=del>Remove</button>' : '') +
       '</form>')
+    if (link) for (const select of $('connection').querySelectorAll('select')) select.disabled = true
     if ($('del')) $('del').onclick = () => {
       if (confirm('Remove this connection?')) save(people, links.filter(item => item !== link))
     }
     $('connection').onsubmit = event => {
       event.preventDefault()
       const row = Object.fromEntries(new FormData(event.target))
-      const next = { ...row, id: id || newId(), tags: labels(row.tags) }
+      const next = { a: first, b: second, ...row, id: id || newId(), tags: new FormData(event.target).getAll('tags') }
       try {
         validateConnection(next)
         if (links.some(item => item.id !== id && pairKey(item.a, item.b) === pairKey(next.a, next.b)))

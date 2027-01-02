@@ -64,7 +64,7 @@ export const help = `
         <li><code>/add</code> opens a blank profile. <code>/add #name: Alex #room: A-253 #nicknames: Lex, A.J.</code> starts a command preview.</li>
         <li><code>/update Alex #room: A-254 #add nickname: AJ</code> appends a nickname. <code>#nicknames: Lex, AJ</code> replaces the list. Clear the field in Edit profile to remove all nicknames.</li>
         <li><code>/update Lex #note: Plays chess</code> appends a note. Use <code>#replace note: ID New text</code> or <code>#delete note: ID</code> with the Note ID shown next to editable notes.</li>
-        <li><code>/update Alex #relationship: Sam #closeness: 4 #tags: Chess club</code> adds or updates one pair. Add <code>#description: Optional text</code> to describe it.</li>
+        <li><code>/update Alex #relationship: Sam #labels: Friend, Roommate</code> adds labels. Use <code>#remove labels: Roommate</code> to remove one or <code>#description: Met in class</code> to edit connection notes. Review before confirming.</li>
       </ul>
       <p>Use a space before each <code>#field: value</code>. Press Enter to review the changes. If a name matches multiple profiles, choose the intended person. Choose Confirm to save.</p>
     </section>
@@ -79,9 +79,9 @@ export const help = `
     <section id="help-network">
       <h2>Explore the network</h2>
       <p>Group overview suggests clusters from recorded friendships. Each colored area is a suggestion. Full network includes every profile. Individual focus shows a person's direct records and can expand one more recorded step. Choose a second person under Mutual connections with to see their common recorded links. Group focus isolates a suggested or manual group. Select a node to open its profile.</p>
-      <p>Use Filters for minimum closeness, tags, year, class, country or gender. You can hide people without visible links and show only links between groups. Use 3D to rotate, pan or zoom. The People list also lets you search by nickname or ID and focus a person.</p>
-      <p>Use ＋ Connection to record one closeness per pair and optional comma-separated tags. The levels are 1 acquaintances, 2 casual friends, 3 friends, 4 close friends and 5 very close friends. Open an existing connection to edit it. The person who recorded it or an administrator can remove it.</p>
-      <p>Roommates share a recorded room value. Classmates share a recorded class and school year. Their derived links have no closeness. The directory reflects the maintainers’ observations and may omit real friendships. A missing link or group assignment does not tell you whether people know one another.</p>
+      <p>Use Filters for relationship labels (match any), year, class, country or gender. You can hide people without visible links and show only links between groups. Use 3D to rotate, pan or zoom. The People list also lets you search by nickname or ID and focus a person.</p>
+      <p>Use ＋ Connection to record Friend, Acquaintance, Roommate, Partner, Ex-partner, Family or Conflict. Choose all that apply. Open Inspect visible connections to review notes or change labels. Only the author with editing access or an administrator can confirm removal of the whole pair.</p>
+      <p>Roommate and classmate searches compare profile fields. They never add links to the graph. Only explicit Friend labels count toward suggested groups. Close or casual friend queries further require a legacy score. A missing link means no connection was recorded.</p>
       <p>Use ＋ Group to name a group and choose its members. Open it in Group focus to edit or remove it. People may belong to multiple manual groups.</p>
     </section>
     <section id="help-access">

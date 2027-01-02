@@ -43,8 +43,8 @@ test('2D overview, full network, direct and second-degree views, filters and upd
   await expect(status).toContainText('3 people')
   await page.getByLabel('Mutual connections with').selectOption('')
   await page.click('#filters')
-  await page.getByLabel('Relationship type').selectOption('Friends')
-  await page.getByLabel('Minimum closeness').selectOption('5')
+  await page.locator('[value=Family]').check()
+  await page.locator('[value=Conflict]').check()
   await expect(status).toContainText('No matching')
   await page.getByRole('button', { name: 'Reset filters' }).click()
   await page.getByLabel('Network view').selectOption('full')
@@ -212,6 +212,7 @@ test('a relationship draft keeps its revision across a newer snapshot', async ({
   await open(page, 3)
   await page.click('#addLink')
   const form = page.locator('#connection')
+  await form.locator('[value=Friend]').check()
   await form.locator('[name=b]').selectOption('fixture-0')
   await form.locator('button.primary').click()
   await expect(form.locator('[role=alert]')).toContainText('Choose two different people')
@@ -223,7 +224,7 @@ test('a relationship draft keeps its revision across a newer snapshot', async ({
   await page.press('[type=search]', 'Enter')
   await page.click('#open')
   await page.locator('dialog [data-action=edge]').first().click()
-  await form.locator('[name=level]').selectOption('5')
+  await form.locator('[value=Family]').check()
   await page.evaluate(() =>
     directory.receive({ ...snapshot, revision: '2', relationships: [] }),
   )
@@ -231,7 +232,7 @@ test('a relationship draft keeps its revision across a newer snapshot', async ({
   await expect(page.locator('dialog [data-save-error]')).toContainText(
     'Stale revision',
   )
-  await expect(form.locator('[name=level]')).toHaveValue('5')
+  await expect(form.locator('[value=Family]')).toBeChecked()
   await page.locator('dialog [data-action=close]').click()
   await expect(page.locator('.graph-info')).toContainText(
     'No connections recorded',

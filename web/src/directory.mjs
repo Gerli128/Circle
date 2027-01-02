@@ -1,3 +1,4 @@
+import { intent, dispositionPreview } from './chat-command.mjs'
 import { sheetLayout } from './sheet-layout.mjs'
 import { grid, wireGrid } from './sheet-grid.mjs'
 import { sortProfiles, promoteSort, removeSort, profileDisposition, validField } from './sheet.mjs'
@@ -326,6 +327,7 @@ export function mountDirectory({
     draw()
   }
   function commandMode() {
+    if (['view','search'].includes(intent(query)?.action)) return false
     return /^(?:#|\/|add(?: person)?\s|update\s)/i.test(query.trim())
   }
   function submitCommand(clarification = {}) {
@@ -333,13 +335,39 @@ export function mountDirectory({
       draw()
       return
     }
+    const request = intent(query)
+    if (['delete','restore'].includes(request?.action)) {
+      try {
+        const {rows, restore, description} = dispositionPreview(request,{administrator,people,trash,custom})
+        const action = restore ? 'Restore' : 'Move to Trash'
+        show('<h2>' + action + ' · ' + rows.length + '</h2><p>' +
+          esc(description ?? '') + '</p><ul>' + rows.map(row =>
+            '<li>' + esc([displayName(row),row.sid,row.id].filter(Boolean).join(' · ')) + '</li>').join('') +
+          '</ul><p>Trash retains related records and reserves student IDs. Administrators can restore profiles.</p>' +
+          '<button data-action=close>Cancel</button> <button class=primary id=confirmDisposition>Confirm ' +
+          (restore ? 'restore' : 'deletion') + '</button>')
+        $('confirmDisposition').onclick = () => {
+          if (rows.length > 1 && !confirm(action + ' for all ' + rows.length + ' listed profiles?')) return
+          save(people, links, null, false, [], undefined, groups, profileDisposition(rows.map(p => p.id),restore))
+        }
+      } catch (error) {
+        $('commandStatus').textContent = error.message
+      }
+      return
+    }
     if (!canEdit) {
       $('commandStatus').textContent = 'Editor access is required.'
       return
     }
+    if (request?.action === 'edit' && !request.argument.includes('#')) {
+      const matches = exactPeople(people,request.argument)
+      if (matches.length === 1) return edit(matches[0].id)
+      $('commandStatus').textContent = matches.length ? 'Ambiguous target. Use a student ID.' : 'No matching profiles.'
+      return
+    }
     if (/^\/add\s*$/i.test(query.trim())) return edit()
     try {
-      const { add, values, p, notes, connection } = parseCommand(query, clarification)
+      const { add, values, p, notes, connection } = parseCommand(query.replace(/^\/edit\b/i,'/update'), clarification)
       const next = { ...p, ...values }
       const ps = add
         ? [...people, next]
@@ -765,7 +793,7 @@ export function mountDirectory({
       return { test: (p) => exact.includes(p), terms: [raw.trim()] }
     const relation = relationFilter(raw.trim())
     if (relation) return { ...relation, terms: [raw.trim()] }
-    return profileSearch(raw, people)
+    return profileSearch(raw, people, undefined, {administrator,custom})
   }
   function match(search = makeSearch(query)) {
     const filtered = people.filter(p => search.test(p) &&
@@ -966,8 +994,14 @@ export function mountDirectory({
           '<div class=card-detail><p>Press Enter or ↑ to review changes.</p><small>/add #name: Alex #room: 234<br>/update Alex #room: 235 #notes: Likes chess<br>#Alex #room: 235</small><p id=commandStatus role=alert></p></div>'
         return
       }
-      const answer = structuredSearch(query, {
-        people, links, groups,
+      const request = intent(query)
+      const criteria = request?.argument ?? query
+      if (!criteria || request?.action === 'view' && !exactPeople(people,criteria).length) {
+        root.textContent = criteria ? 'No matching profiles. Use an exact name or student ID.' : 'Enter a name or search criteria.'
+        return
+      }
+      const answer = structuredSearch(criteria, {
+        people, links, groups, administrator, custom,
         filter(criteria) {
           const relation = relationFilter(criteria)
           return relation && !relation.message ? match(relation) : null
@@ -977,7 +1011,7 @@ export function mountDirectory({
         root.innerHTML = renderAnswer(answer)
         return
       }
-      const search = makeSearch(query)
+      const search = makeSearch(criteria)
       const list = match(search)
       if (search.message) {
         root.innerHTML = '<p class=empty-hint>' + esc(search.message) + '</p>'
@@ -988,7 +1022,7 @@ export function mountDirectory({
           '<p class=empty-hint>No recognized criteria. Try room 253, Japan 2026 or birthday November.</p>'
         return
       }
-      const direct = exactPeople(list, query.trim().replace(/^[“"]|[”"]$/g, ''))
+      const direct = exactPeople(list, criteria.trim().replace(/^[“"]|[”"]$/g, ''))
       if (direct.length === 1) {
         let p = direct[0]
         root.innerHTML =
@@ -1022,7 +1056,8 @@ export function mountDirectory({
           '</div></div>'
         return
       }
-      root.innerHTML = renderSearchChips(search.chips) +
+      root.innerHTML = (search.description ? '<p>' + (search.conflict ? 'Conflicting conditions. ' : '') +
+        'Filters: ' + esc(search.description) + ' · Sort: name ascending</p>' : '') + renderSearchChips(search.chips) +
         (!list.length
           ? '<p class=empty-hint>No matching people. Try a name, room, birthday month, or profile field.</p>'
           : '') +

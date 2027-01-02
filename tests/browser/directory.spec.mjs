@@ -892,3 +892,19 @@ test('shared columns, keyboard commit, profile visibility and multi-row trash ro
     await expect(page.locator('th', { hasText: 'Updated ' + marker })).toHaveCount(0)
   })
 })
+
+test('chat moves a profile to Trash and restores the same student ID', async ({browser}) => {
+  await disposable(browser, async ({member,ids}) => {
+    const page = await member('administrator')
+    await command(page, '/add #name: Fictional ' + ids[0] + ' #id: ' + ids[0])
+    const q = page.getByLabel('Search or command')
+    for (const action of ['delete','restore']) {
+      await q.fill('/' + action + ' ' + ids[0])
+      await q.press('Enter')
+      await expect(page.locator('dialog li')).toContainText(ids[0])
+      await saveFrom(page,page.locator('#confirmDisposition'))
+      await q.fill('/view ' + ids[0])
+      await expect(page.locator('#results')).toContainText(action === 'delete' ? 'No matching profiles' : 'Fictional')
+    }
+  })
+})

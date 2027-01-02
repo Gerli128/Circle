@@ -284,7 +284,7 @@ function ageTest(today, predicate) {
   }
 }
 
-function partsOf(text, people, today, {administrator, custom = []}) {
+function partsOf(text, people, today, {administrator, custom = [], strict}) {
   const parts = []
   let rest = text
   const consume = (pattern, interpret) => {
@@ -402,6 +402,7 @@ function partsOf(text, people, today, {administrator, custom = []}) {
     const knownCountry = [...Object.values(countries), ...people.map(person => person.country)]
       .find(country => country && normalize(country) === bare)
     if (knownCountry) return [...parts, compare(rest, 'country', knownCountry, knownCountry)]
+    if (strict) return [invalid(rest,'Use explicit field:value filters instead of “' + rest + '”.')]
     const legacy = legacySearch(rest, people)
     if (legacy.unknown.length) return [invalid(rest, 'No recognized criteria for “' + legacy.unknown.join(', ') + '”. See Help for supported searches.')]
     if (legacy.terms.length) parts.push(atom(rest, legacy.terms.join(' · '), legacy.test))

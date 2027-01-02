@@ -1,3 +1,4 @@
+import {profileDisposition} from '../../web/src/sheet.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
@@ -142,6 +143,8 @@ test('idle authorization survives rotation, isolates devices and rejects stale r
   assert.equal((await device.rpc('circle_session_current')).data, false)
   assert.equal((await snapshot(device)).error.code, 'PT403')
   assert.ok((await save(device, {})).error)
+  for (const restore of [true,false])
+    assert.equal((await save(device,profileDisposition([personA],restore))).error.code,'PT403')
   assert.deepEqual((await device.from('circle_revision').select('*')).data, [])
   assert.equal((await api({action:'refresh'}, refresh.headers.get('set-cookie').split(';')[0])).status,401)
   assert.ifError((await snapshot(users.editor.client)).error)
@@ -294,7 +297,10 @@ test('two simultaneous sessions synchronize adds, table/profile updates, notes, 
     const renamed = await seen(() => successfulSave(administrator.client,{fields:[{...field,name:'Points'}]}))
     assert.equal(renamed.fields[0].name,'Points')
     assert.deepEqual(renamed.people.find(p=>p.id===personA).custom,custom)
-    const archived = await seen(() => successfulSave(administrator.client,{people:[{id:personA,operation:'delete'}]}))
+    const deletion = profileDisposition([personA])
+    assert.equal((await save(viewer.client,deletion)).error.code,'PT403')
+    assert.equal((await save(administrator.client,deletion,String(Number(revision)-1))).error.code,'PT409')
+    const archived = await seen(() => successfulSave(administrator.client,deletion))
     assert.deepEqual(archived.people.map(p=>p.id),[personB])
     assert.deepEqual(archived.notes,[])
     assert.deepEqual(archived.relationships,[])
@@ -308,7 +314,7 @@ test('two simultaneous sessions synchronize adds, table/profile updates, notes, 
       {groups:[{id:groupA,operation:'delete'}]},{relationships:[changeLink]}])
       assert.equal((await save(editor.client,forbidden)).error?.code,'PT403')
     await seen(()=>successfulSave(editor.client,{groups:[group(groupA,'Chess',[personB])]}))
-    const restored = await seen(()=>successfulSave(administrator.client,{people:[{id:personA,operation:'restore'}]}))
+    const restored = await seen(()=>successfulSave(administrator.client,profileDisposition([personA],true)))
     assert.equal(restored.notes[0].id,note)
     assert.equal(restored.relationships[0].id,link)
     assert.deepEqual(restored.groups.find(g=>g.id===groupA).member_ids,[personA,personB].sort())

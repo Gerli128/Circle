@@ -551,3 +551,51 @@ test('filter and stacked sort preserve edits by ID and bulk fill uses only selec
       .sort(),
   ).toEqual(['b', 'c'])
 })
+
+for (const width of [390,1280]) test('chat interpretation and guarded commands at ' + width, async ({page}) => {
+  await page.setViewportSize({width,height:800})
+  const q = await open(page,'administrator')
+  await page.evaluate(() => {
+    const [a,b,c] = fixtureSnapshot.people
+    directory.receive({...fixtureSnapshot,revision:'2',people:[
+      {...a,country:'Indonesia',birth_year:2003},
+      {...b,country:'Thailand'},
+      {...c,country:'Thailand',school_year:'2026'},
+    ]})
+  })
+  await q.fill('/search Indo or Thai school year 2026 age descending')
+  await expect(page.locator('#results')).toContainText('Filters: (Country = Indonesia OR Country = Thailand) AND School year = 2026 · Sort: age descending')
+  await expect(page.locator('.result-row')).toHaveCount(2)
+  await expect(page.locator('.result-row').first()).toContainText('Alex')
+  await q.fill('ME')
+  await expect(page.locator('.result-row')).toContainText('Rin Park')
+  await q.fill('/view 003')
+  await expect(page.locator('#results h2')).toContainText('Rin Park')
+  for (const text of ['delete Alex','/delete Alex','/delete 003']) {
+    await q.fill(text)
+    await q.press('Enter')
+    if (text === '/delete Alex') await expect(page.locator('#commandStatus')).toContainText('Ambiguous')
+  }
+  await expect(page.locator('dialog')).toContainText('Rin Park')
+  await page.getByRole('button',{name:'Cancel'}).click()
+  expect(await page.evaluate(() => calls)).toEqual([])
+  await q.fill('/delete where country:Thailand')
+  await q.press('Enter')
+  await expect(page.locator('dialog li')).toHaveCount(2)
+  page.once('dialog', dialog => dialog.accept())
+  await page.locator('#confirmDisposition').click()
+  await expect(page.locator('dialog')).toContainText('Stale draft')
+  expect(await page.evaluate(() => calls)).toEqual([{rev:'2',changes:{people:[
+    {id:'b',operation:'delete'},{id:'c',operation:'delete'},
+  ]}}])
+})
+
+test('viewers cannot probe deletion or restore targets',async ({page}) => {
+  const q = await open(page,'viewer')
+  for (const command of ['/delete Alex','/restore 003']) {
+    await q.fill(command)
+    await q.press('Enter')
+    await expect(page.locator('#commandStatus')).toContainText('Permission denied')
+  }
+  expect(await page.evaluate(() => calls)).toEqual([])
+})

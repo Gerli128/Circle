@@ -12,10 +12,11 @@ const legacyTables = [
   'circle_private.legacy_sources', 'circle_private.import_batches',
   'circle_private.gate_settings', 'public.circle_audit',
 ]
-const tables = [
+const previousTables = [
   ...legacyTables, 'circle_private.relationship_archive', 'public.circle_groups', 'public.circle_group_members',
   'circle_private.daily_login_settings', 'circle_private.daily_login_accounts',
 ]
+const tables = [...previousTables, 'circle_private.directory_fields']
 const photoPattern = /^[a-f0-9-]{36}\/[a-f0-9-]{36}\.jpg$/
 const archivePattern = /^circle-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\dZ-[a-f0-9]{8}\.tar\.age$/
 const hashPattern = /^[a-f0-9]{64}$/
@@ -126,7 +127,7 @@ export async function makeBackup(directory) {
       photographs.push({ key, sha256: await sha(path) })
     }
 
-    const manifest = { version: 2, createdAt: new Date().toISOString(), revision,
+    const manifest = { version: 3, createdAt: new Date().toISOString(), revision,
       sourceUrl: new URL(required('VITE_SUPABASE_URL')).origin,
       databaseSha256: await sha(file), photographs }
     await writeFile(join(work, 'manifest.json'), JSON.stringify(manifest), { mode: 0o600 })
@@ -172,7 +173,7 @@ export async function publishBackup() {
 }
 
 function validateManifest(manifest) {
-  if (![1, 2].includes(manifest.version) || !/^\d+$/.test(manifest.revision) || !hashPattern.test(manifest.databaseSha256) ||
+  if (![1, 2, 3].includes(manifest.version) || !/^\d+$/.test(manifest.revision) || !hashPattern.test(manifest.databaseSha256) ||
       !Array.isArray(manifest.photographs) || manifest.photographs.some(photo =>
         !photoPattern.test(photo.key) || !hashPattern.test(photo.sha256)) ||
       new Set(manifest.photographs.map(photo => photo.key)).size !== manifest.photographs.length) {
@@ -201,7 +202,7 @@ export async function restoreBackup(archive, verifyOnly = false) {
     if (entries.length !== manifest.photographs.length + 2) throw new Error('Photo inventory did not match the archive.')
     const dump = join(work, 'database.dump')
     if (manifest.databaseSha256 !== await sha(dump)) throw new Error('Database checksum did not match.')
-    const order = await dumpEntries(dump, manifest.version === 1 ? legacyTables : tables)
+    const order = await dumpEntries(dump, manifest.version === 1 ? legacyTables : manifest.version === 2 ? previousTables : tables)
     for (const photo of manifest.photographs) {
       if (photo.sha256 !== await sha(join(work, 'photos', photo.key))) throw new Error('Photo checksum did not match.')
     }
@@ -220,7 +221,7 @@ export async function restoreBackup(archive, verifyOnly = false) {
       const checks = await target.query(`select exists(select 1 from auth.users) or
         exists(select 1 from public.circle_audit) or exists(select 1 from public.people) or
         exists(select 1 from circle_private.gate_settings) or
-        exists(select 1 from circle_private.relationship_archive) or exists(select 1 from public.circle_groups) or
+        exists(select 1 from circle_private.directory_fields) or exists(select 1 from circle_private.relationship_archive) or exists(select 1 from public.circle_groups) or
         exists(select 1 from circle_private.daily_login_accounts) or
         exists(select 1 from storage.objects where bucket_id='circle-photos') as occupied`)
       if (checks.rows[0].occupied) throw new Error('Restore requires a fresh project with migrations applied and an empty photo bucket.')
@@ -241,7 +242,7 @@ export async function restoreBackup(archive, verifyOnly = false) {
       // Skip application audit triggers while replaying the original audit rows. Foreign keys remain active.
       const before = join(work, 'before.sql')
       const after = join(work, 'after.sql')
-      const watched = ['public.people', 'public.person_notes', 'public.relationships', 'public.circle_members', 'circle_private.person_contacts', 'public.circle_groups', 'public.circle_group_members']
+      const watched = ['circle_private.directory_fields', 'public.people', 'public.person_notes', 'public.relationships', 'public.circle_members', 'circle_private.person_contacts', 'public.circle_groups', 'public.circle_group_members']
       await writeFile(before, `select revision from public.circle_revision where singleton for update;
         do $$ begin
           if exists (select 1 from auth.users) or exists (select 1 from public.people)

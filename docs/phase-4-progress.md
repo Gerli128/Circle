@@ -227,7 +227,7 @@ Unmatched tags, the old enum and score stay in their original columns, visible a
 
 ### Verification record
 
-Browser and branch safeguards checkpoint . The [draft PR](https://github.com/Gerli128/Circle/pull/7) records the final documentation SHA, Actions link and complete stack totals. Standalone tests overlap the workflow and should be counted separately.
+Browser and branch safeguards checkpoint `63bec45395ee7fa6bf314a30e8bf5c8092cd58b0`. The [documentation workflow](https://github.com/Gerli128/Circle/actions/runs/53306352485) covers `8a01694665aabdd94cc1e0db0b755f22b5f12a1f`. The [draft PR](https://github.com/Gerli128/Circle/pull/7) records the final documentation SHA, Actions link and complete stack totals. Standalone tests overlap the workflow and should be counted separately.
 
 | Local suite | Passed | Failed | Excluded |
 | --- | ---: | ---: | ---: |

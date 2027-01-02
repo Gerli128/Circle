@@ -398,20 +398,44 @@ export function mountDirectory({
       }
     }
   }
-  let stack = [], custom = [], trash = [], batch = false, visible = [], rows = []
+  let stack = [],
+    custom = [],
+    trash = [],
+    batch = false,
+    visible = [],
+    rows = []
   const selected = new Set()
-  const kinds = () => Object.fromEntries(custom.map(f=>[f.id,f.kind]))
-  const names = () => ({...fields,...Object.fromEntries(custom.map(f=>[f.id,f.name]))})
-  const sheetLabels = () => ({...names(),age:'Age',newNote:'Append note'})
-  const layout = sheetLayout({userId,esc,show,modal,redraw:draw,report,
-    manage: administrator ? item => {
-      if (draft) return
-      if (item.operation==='upsert' && (!item.name || /\p{Cc}/u.test(item.name) ||
-        Object.entries({...sheetLabels(),phone:'Phone',roomAlias:'Room',notes:'Notes',id:'ID',nickname:'Nickname'})
-          .some(([key,name])=>key!==item.id && norm(name)===norm(item.name))))
-        return alert('Choose a unique, non-empty column name.')
-      save(people,links,null,false,[],undefined,groups,{people:[],fields:[item]})
-    } : null})
+  const kinds = () => Object.fromEntries(custom.map((f) => [f.id, f.kind]))
+  const names = () => ({ ...fields, ...Object.fromEntries(custom.map((f) => [f.id, f.name])) })
+  const sheetLabels = () => ({ ...names(), age: 'Age', newNote: 'Append note' })
+  const layout = sheetLayout({
+    userId,
+    esc,
+    show,
+    modal,
+    redraw: draw,
+    report,
+    manage: administrator
+      ? (item) => {
+          if (draft) return
+          if (
+            item.operation === 'upsert' &&
+            (!item.name ||
+              /\p{Cc}/u.test(item.name) ||
+              Object.entries({
+                ...sheetLabels(),
+                phone: 'Phone',
+                roomAlias: 'Room',
+                notes: 'Notes',
+                id: 'ID',
+                nickname: 'Nickname',
+              }).some(([key, name]) => key !== item.id && norm(name) === norm(item.name)))
+          )
+            return alert('Choose a unique, non-empty column name.')
+          save(people, links, null, false, [], undefined, groups, { people: [], fields: [item] })
+        }
+      : null,
+  })
   const pageSize = 50
   let offset = 0
   let rowErrors = ''
@@ -428,7 +452,7 @@ export function mountDirectory({
   function enterTableEdit() {
     rowErrors = ''
     batch = false
-    draft = new Map(people.map(p=>[p.id,{...p}]))
+    draft = new Map(people.map((p) => [p.id, { ...p }]))
     home()
   }
   function leaveTableEdit() {
@@ -438,8 +462,8 @@ export function mountDirectory({
     home()
   }
   function newRow() {
-    const row = {id:newId(),name:''}
-    draft.set(row.id,row)
+    const row = { id: newId(), name: '' }
+    draft.set(row.id, row)
     return row
   }
   function appendRow() {
@@ -447,119 +471,196 @@ export function mountDirectory({
     const row = newRow()
     offset = pageStart(rows.length)
     draw()
-    focusCell(row.id,'name')
+    focusCell(row.id, 'name')
   }
-  function focusCell(id,key) {
-    const index = rows.findIndex(p=>p.id===id)
-    if (index<0) return report('Saved. The edited row is outside the current filter.')
-    if (pageStart(index)!==offset) {
-      offset=pageStart(index)
+  function focusCell(id, key) {
+    const index = rows.findIndex((p) => p.id === id)
+    if (index < 0) return report('Saved. The edited row is outside the current filter.')
+    if (pageStart(index) !== offset) {
+      offset = pageStart(index)
       draw()
     }
-    const el=$('results').querySelector(`[data-r="${index}"][data-field="${key}"]`)
+    const el = $('results').querySelector(`[data-r="${index}"][data-field="${key}"]`)
     el?.focus()
-    el?.scrollIntoView({block:'nearest',inline:'nearest'})
+    el?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }
   function fieldError(p) {
-    for (const {id,kind,name} of custom)
-      if (!validField(p[id],kind)) return name+' · '+({
-        number:'Use up to 12 digits and 6 decimal places.',
-        date:'Use a valid YYYY-MM-DD date.',
-        text:'Use one line of up to 500 characters.'
-      })[kind]
+    for (const { id, kind, name } of custom)
+      if (!validField(p[id], kind))
+        return (
+          name +
+          ' · ' +
+          {
+            number: 'Use up to 12 digits and 6 decimal places.',
+            date: 'Use a valid YYYY-MM-DD date.',
+            text: 'Use one line of up to 500 characters.',
+          }[kind]
+        )
     return ''
   }
   async function saveTable(continueEditing = false) {
-    const keys = [...Object.keys(names()),'newNote']
+    const keys = [...Object.keys(names()), 'newNote']
     // Validate visible rows first so error numbers correspond to their current sort.
-    const shown = new Set(rows.map(p=>p.id))
-    const original = new Map(people.map(p=>[p.id,p]))
-    const hidden = [...draft.values()].filter(p=>!shown.has(p.id))
-    const changed = hidden.filter(p=>keys.some(k=>(p[k]??'')!==(original.get(p.id)?.[k]??'')))
-    const trimmed = [...rows,...changed].map(p=>({...p,
-      ...Object.fromEntries(keys.map(k=>[k,(p[k]||'').trim()]))}))
-    const editing = new Set(trimmed.map(p=>p.id))
-    const untouched = people.filter(p=>!editing.has(p.id))
-    rowErrors = [validateRows(trimmed,untouched),...trimmed.map((p,i)=>{
-      const problem = fieldError(p)
-      return problem && 'Row '+(i+1)+' · '+problem
-    })].filter(Boolean).join('\n')
-    if (rowErrors && changed.length) rowErrors+='\nClear filters to review hidden edits.'
+    const shown = new Set(rows.map((p) => p.id))
+    const original = new Map(people.map((p) => [p.id, p]))
+    const hidden = [...draft.values()].filter((p) => !shown.has(p.id))
+    const changed = hidden.filter((p) =>
+      keys.some((k) => (p[k] ?? '') !== (original.get(p.id)?.[k] ?? '')),
+    )
+    const trimmed = [...rows, ...changed].map((p) => ({
+      ...p,
+      ...Object.fromEntries(keys.map((k) => [k, (p[k] || '').trim()])),
+    }))
+    const editing = new Set(trimmed.map((p) => p.id))
+    const untouched = people.filter((p) => !editing.has(p.id))
+    rowErrors = [
+      validateRows(trimmed, untouched),
+      ...trimmed.map((p, i) => {
+        const problem = fieldError(p)
+        return problem && 'Row ' + (i + 1) + ' · ' + problem
+      }),
+    ]
+      .filter(Boolean)
+      .join('\n')
+    if (rowErrors && changed.length) rowErrors += '\nClear filters to review hidden edits.'
     $('rowErrors').textContent = rowErrors
-    if (rowErrors) return false
-    const ps = trimmed.filter(p=>original.has(p.id)||keys.some(k=>p[k]))
-    const saved = await save([...untouched,...ps],links,null,true,[],undefined,groups,undefined,continueEditing)
+    if (rowErrors) {
+      for (const el of app.querySelectorAll('.sheet .pending')) el.className = 'rejected'
+      return false
+    }
+    const ps = trimmed.filter((p) => original.has(p.id) || keys.some((k) => p[k]))
+    const saved = await save(
+      [...untouched, ...ps],
+      links,
+      null,
+      true,
+      [],
+      undefined,
+      groups,
+      undefined,
+      continueEditing,
+    )
     if (!saved && draft && !closed && saveRejected)
-      for (const input of app.querySelectorAll('.pending')) input.className='rejected'
+      for (const input of app.querySelectorAll('.pending')) input.className = 'rejected'
     return saved
   }
-  async function navigate(id,key,el) {
-    if (draft && !batch && app.querySelector('.sheet .pending')) {
+  async function navigate(id, key, el) {
+    if (draft && !batch && app.querySelector('.sheet .pending, .sheet .rejected')) {
       const saved = await saveTable(true)
-      if (closed || waitingForRevision!==undefined) return
-      if (!saved) { el.focus(); return }
+      if (closed || waitingForRevision !== undefined) return
+      if (!saved) {
+        el.focus()
+        return
+      }
       enterTableEdit()
     }
-    focusCell(id,key)
+    focusCell(id, key)
   }
-  function disposeProfiles(ids,restore=false) {
+  function disposeProfiles(ids, restore = false) {
     if (!administrator || !ids.length || draft) return
-    if (!restore && !confirm('Move '+ids.length+' profile(s) to Trash? Related records and student IDs are kept indefinitely. Administrators can restore them.')) return
-    save(people,links,null,false,[],undefined,groups,profileDisposition(ids,restore))
+    if (
+      !restore &&
+      !confirm(
+        'Move ' +
+          ids.length +
+          ' profile(s) to Trash? Related records and student IDs are kept indefinitely. Administrators can restore them.',
+      )
+    )
+      return
+    save(people, links, null, false, [], undefined, groups, profileDisposition(ids, restore))
   }
   function openTrash() {
-    show('<h2>Trash</h2><p>Profiles and related records stay here indefinitely. Their student IDs remain reserved.</p>'+
-      trash.map(p=>`<div class=row><span class=grow>${esc(p.name)} · ${esc(p.sid||p.id)} · ${esc(p.deleted_at.slice(0,10))}</span>
-        <button data-action="restore" data-id="${esc(p.id)}">Restore</button></div>`).join(''))
+    show(
+      '<h2>Trash</h2><p>Profiles and related records stay here indefinitely. Their student IDs remain reserved.</p>' +
+        trash
+          .map(
+            (
+              p,
+            ) => `<div class=row><span class=grow>${esc(p.name)} · ${esc(p.sid || p.id)} · ${esc(p.deleted_at.slice(0, 10))}</span>
+        <button data-action="restore" data-id="${esc(p.id)}">Restore</button></div>`,
+          )
+          .join(''),
+    )
   }
   function drawTable(root) {
-    const original = new Map(people.map(p=>[p.id,p]))
+    const original = new Map(people.map((p) => [p.id, p]))
     const current = match()
-    rows = draft ? current.map(p=>draft.get(p.id)) : current
-    if (stack.length) rows=sortProfiles(rows,stack,kinds())
-    if (draft) rows.push(...[...draft.values()].filter(p=>!original.has(p.id)))
+    rows = draft ? current.map((p) => draft.get(p.id)) : current
+    if (stack.length) rows = sortProfiles(rows, stack, kinds())
+    if (draft) rows.push(...[...draft.values()].filter((p) => !original.has(p.id)))
     const names = sheetLabels()
-    visible=layout.reconcile(names,custom)
-    for (const id of selected) if (!rows.some(p=>p.id===id)) selected.delete(id)
+    visible = layout.reconcile(names, custom)
+    const listed = new Set(rows.map((row) => row.id))
+    for (const id of selected) if (!listed.has(id)) selected.delete(id)
     $('filterCount').textContent = Object.values(filters).filter(Boolean).length || ''
-    const scroll=root.querySelector('.sheet')
+    const scroll = root.querySelector('.sheet')
     root.innerHTML = `<div class="row sheet-tools">
-      <span class="grow">${rows.length} of ${people.length} people${selected.size?' · '+selected.size+' selected':''}</span>
+      <span class="grow">${rows.length} of ${people.length} people${selected.size ? ' · ' + selected.size + ' selected' : ''}</span>
       ${!draft ? '<button data-action="columns">Columns</button>' : ''}
-      ${administrator && !draft ? `<button data-action="trash">Trash (${trash.length})</button>
-        ${selected.size?'<button data-action="deleteRows">Delete selected</button>':''}` : ''}
-      ${draft ? `${selected.size?`<select id="fillKey" aria-label="Fill column">${opts(visible.filter(c=>c.key!=='age').map(c=>[c.key,names[c.key]]))}</select>
-          <button data-action="fill">Fill selected</button>`:''}
+      ${
+        administrator && !draft
+          ? `<button data-action="trash">Trash (${trash.length})</button>
+        ${selected.size ? '<button data-action="deleteRows">Delete selected</button>' : ''}`
+          : ''
+      }
+      ${
+        draft
+          ? `${
+              selected.size
+                ? `<select id="fillKey" aria-label="Fill column">${opts(visible.filter((c) => c.key !== 'age').map((c) => [c.key, names[c.key]]))}</select>
+          <button data-action="fill">Fill selected</button>`
+                : ''
+            }
         <button data-action="appendRow">＋ Row</button><button data-action="leaveTableEdit">Cancel</button>
-        <button class="primary" data-action="saveTable">Save changes</button>` : ''}
+        <button class="primary" data-action="saveTable">Save changes</button>`
+          : ''
+      }
       </div>
-      <div class="row sort-stack">${stack.map(({key,direction},i)=>`<button data-action="unsort" data-id="${key}"
-        aria-label="Remove sort ${esc(names[key])}">${i+1} · ${esc(names[key])} ${direction==='asc'?'↑':'↓'} ×</button>`).join('')}
-        ${stack.length?'<button data-action="clearSort">Clear sorting</button>':''}</div>
+      <div class="row sort-stack">${stack
+        .map(
+          ({ key, direction }, i) => `<button data-action="unsort" data-id="${key}"
+        aria-label="Remove sort ${esc(names[key])}">${i + 1} · ${esc(names[key])} ${direction === 'asc' ? '↑' : '↓'} ×</button>`,
+        )
+        .join('')}
+        ${stack.length ? '<button data-action="clearSort">Clear sorting</button>' : ''}</div>
       ${pager(rows.length)}
-      <div id="rowErrors" aria-live="polite">${draft?esc(rowErrors):''}</div>
-      <p class="muted">${draft ? (batch?'Batch staged · Review all rows before saving.':'Enter or Tab saves · F2 edits · Esc cancels the cell · Amber marks unsaved changes.')
-        :'Select a heading to sort or drag to reorder. Open a profile by selecting a row.'}</p>
-      ${grid({rows,visible,labels:names,stack,selected,offset,pageSize,esc,editing:!!draft,original,rejected:saveRejected})}`
-    if (scroll) root.querySelector('.sheet').scrollTo(scroll.scrollLeft,scroll.scrollTop)
+      <div id="rowErrors" aria-live="polite">${draft ? esc(rowErrors) : ''}</div>
+      <p class="muted">${
+        draft
+          ? batch
+            ? 'Batch staged · Review all rows before saving.'
+            : 'Enter or Tab saves · F2 edits · Esc cancels the cell · Amber marks unsaved changes.'
+          : 'Select a heading to sort or drag to reorder. Open a profile by selecting a row.'
+      }</p>
+      ${grid({ rows, visible, labels: names, stack, selected, offset, pageSize, esc, editing: !!draft, original, rejected: saveRejected })}`
+    if (scroll) root.querySelector('.sheet').scrollTo(scroll.scrollLeft, scroll.scrollTop)
     layout.wire(root)
-    wireGrid(root,{rows,visible,original,editing:!!draft,navigate,
-      select(list,checked) {
-        for (const {id} of list) checked?selected.add(id):selected.delete(id)
+    wireGrid(root, {
+      rows,
+      visible,
+      original,
+      editing: !!draft,
+      navigate,
+      select(list, checked) {
+        for (const { id } of list) checked ? selected.add(id) : selected.delete(id)
         draw()
       },
-      stage(block,r,c,keys,list) {
-        batch=true
-        block.forEach((line,i)=>{
-          const row=list[r+i] || newRow()
-          line.forEach((value,j)=>{row[keys[c+j]]=value})
+      stage(block, r, c, keys, list) {
+        batch = true
+        block.forEach((line, i) => {
+          const row = list[r + i] || newRow()
+          line.forEach((value, j) => {
+            row[keys[c + j]] = value
+          })
         })
       },
-      redraw(r,c) {
-        const id=rows[r].id, key=visible[c].key
+      redraw(r, c) {
+        const id = rows[r].id,
+          key = visible[c].key
         draw()
-        focusCell(id,key)
-      }})
+        focusCell(id, key)
+      },
+    })
   }
 
   function home() {
@@ -666,15 +767,10 @@ export function mountDirectory({
     if (relation) return { ...relation, terms: [raw.trim()] }
     return profileSearch(raw, people)
   }
-  const collator = new Intl.Collator(undefined, { numeric: true })
   function match(search = makeSearch(query)) {
-    return people
-      .filter(
-        (p) =>
-          search.test(p) &&
-          Object.entries(filters).every(([k, v]) => !v || p[k] === v),
-      )
-      .sort((a,b)=>collator.compare(a.name || '',b.name || ''))
+    const filtered = people.filter(p => search.test(p) &&
+      Object.entries(filters).every(([k, v]) => !v || p[k] === v))
+    return sortProfiles(filtered, [{key:'name',direction:'asc'}])
   }
   function compareMode() {
     return /^\/?compare(?:\s|$)/i.test(query.trim()) && !isCohortComparison(query)
@@ -1117,7 +1213,9 @@ export function mountDirectory({
                 ? 'placeholder="MM-DD"'
                 : k === 'birthYear'
                   ? 'pattern="[0-9]{4}"'
-                  : k === 'nicknames' ? 'placeholder="Separate with commas"' : '') +
+                  : k === 'nicknames' ? 'placeholder="Separate with commas"'
+                  : kinds()[k] === 'date' ? 'placeholder="YYYY-MM-DD"'
+                  : kinds()[k] === 'number' ? 'inputmode="decimal" placeholder="Number"' : '') +
               '></label>',
           )
           .join('') +
@@ -1448,7 +1546,7 @@ export function mountDirectory({
     edge: (element) => edge(element.dataset.id),
     connect: (element) => edge(null, element.dataset.id),
     close: () => modal.close(),
-    removeSearchFilter: element => {
+    removeSearchFilter: (element) => {
       const input = $('q')
       input.value = element.dataset.query
       commandInput()
@@ -1461,24 +1559,36 @@ export function mountDirectory({
     },
     columns: () => layout.open(),
     trash: openTrash,
-    restore: el => disposeProfiles([el.dataset.id],true),
+    restore: (el) => disposeProfiles([el.dataset.id], true),
     deleteRows: () => disposeProfiles([...selected]),
     fill: () => {
-      const key=$('fillKey').value
-      const value=prompt('Fill '+sheetLabels()[key]+' on '+selected.size+' rows. Leave blank to clear.')
-      if (value===null) return
-      batch=true
-      for (const id of selected) draft.get(id)[key]=value
+      const key = $('fillKey').value
+      const value = prompt(
+        'Fill ' + sheetLabels()[key] + ' on ' + selected.size + ' rows. Leave blank to clear.',
+      )
+      if (value === null) return
+      batch = true
+      for (const id of selected) draft.get(id)[key] = value
       draw()
     },
-    sort: el => {
-      offset=0
-      const key=el.dataset.id
-      stack=promoteSort(stack,key,stack.find(rule=>rule.key===key)?.direction==='asc'?'desc':'asc')
+    sort: (el) => {
+      offset = 0
+      const key = el.dataset.id
+      stack = promoteSort(
+        stack,
+        key,
+        stack.find((rule) => rule.key === key)?.direction === 'asc' ? 'desc' : 'asc',
+      )
       draw()
     },
-    unsort: el => { stack=removeSort(stack,el.dataset.id); draw() },
-    clearSort: () => { stack=[]; draw() },
+    unsort: (el) => {
+      stack = removeSort(stack, el.dataset.id)
+      draw()
+    },
+    clearSort: () => {
+      stack = []
+      draw()
+    },
     focus: (element) => {
       view = 'Network'
       focusId = element.dataset.id

@@ -63,8 +63,11 @@ export const help = `
     </section>
     <section id="help-table">
       <h2>Edit the table</h2>
-      <p>In Table, open Filters to combine profile filters. Select a column heading to sort and a row to open its profile. Choose Edit table to stage changes to the visible result set, including nicknames and appended notes.</p>
-      <p>Paste a block of cells from a spreadsheet starting in the first destination cell. Tab moves across the row and Enter moves down. Use ＋ Row for a new person and Save changes to apply the whole draft together. If someone else saved while you were editing, copy your changes, cancel, and reopen the current record.</p>
+      <p>Use Filters to narrow the list. Drag headings or use Columns to reorder, resize, hide or restore fields. This browser remembers each account’s layout. Administrators can create shared text, number and date fields. Everyone can read them. Keep private numbers in Phone.</p>
+      <p>Each heading you sort becomes first priority. Select it again to reverse direction. The numbered buttons remove individual sorts. Unknowns come last. Age requires a complete birth date.</p>
+      <p>Choose Edit table. Arrow keys select cells. Type to replace, or double-click or press F2 to edit. Escape undoes the current edit. Enter moves down and Tab moves across, saving changes. Hold Shift to go back. Mouse edits can also be saved together. Cancel discards unsaved changes.</p>
+      <p>For a batch, use ＋ Row, paste a rectangle from a spreadsheet or select rows and use Fill selected. Review the amber cells and use Save changes once. Filters use saved values, and hidden edits are included. Red marks a rejected draft. For a conflict, copy your edits, cancel, and reopen the current record.</p>
+      <p>Administrators can select profiles in viewing mode and move them to Trash. Records, student IDs and related data are retained indefinitely. Restore them from Trash. Deleting a shared column permanently removes its values even for profiles in Trash.</p>
     </section>
     <section id="help-network">
       <h2>Explore the network</h2>

@@ -14,12 +14,19 @@ export const profileFields = {
   track: 'academic_track',
 }
 
+// Custom field IDs occupy a separate UUID namespace from built-in keys.
+const fieldId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
+function customValues(row) {
+  return Object.fromEntries(Object.keys(row).filter(key => fieldId.test(key) && row[key]?.trim())
+    .sort().map(key => [key, row[key].trim()]))
+}
+
 export function toProfile(person, administrator) {
   const row = Object.fromEntries(Object.entries(profileFields).map(([key, column]) => [column, person[key]?.trim() || null]))
   const [month, day] = (person.birthday ?? '').split('-')
   return {
     id: person.id,
-    custom: Object.fromEntries(Object.entries(person).filter(([key,value]) => /^[a-f0-9-]{36}$/.test(key) && value?.trim()).map(([key,value]) => [key,value.trim()]).sort()),
+    custom: customValues(person),
     ...row,
     nicknames: labels(person.nicknames).join(', '),
     birth_year: person.birthYear || null,
@@ -44,7 +51,7 @@ export function fromSnapshot(snapshot) {
       const noteRows = notesByPerson.get(row.id) ?? []
       return {
         id: row.id,
-        ...row.custom,
+        ...customValues(row.custom ?? {}),
         ...Object.fromEntries(Object.entries(profileFields).map(([key, column]) => [key, row[column] ?? ''])),
         nicknames: (row.nicknames ?? []).join(', '),
         birthday,

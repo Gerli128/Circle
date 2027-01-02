@@ -1124,3 +1124,19 @@ html.concealed #root, html.concealed dialog { display: none !important; }
 .column-list input[type=number] { width: 80px; }
 .column-list button { padding: 7px 10px; }
 .sheet-tools select { max-width: 100%; }
+.sheet-tools .grow { flex: 1 0 max-content; }
+.sheet td[data-field], .sheet input[data-r] { scroll-margin-top: 54px; }
+.sheet th[data-action]:hover { color: var(--accent); background: #22292a; }
+.sheet tr td:first-child { position: sticky; left: 0; background: #131719; }
+.sheet th:first-child { left: 0; z-index: 2; }
+.sheet { scroll-padding-left: 80px; }
+.column-list .grow { flex: 1 0 125px; }
+@media (max-width: 640px) {
+  .sheet-tools .grow { flex-basis: 100%; }
+  .sheet-tools button, .sheet-tools select { padding-inline: 10px; }
+  .sheet input[data-r] { font-size: 16px; }
+  .sheet-tools select { flex: 1; min-width: 120px; }
+  .sheet-tools, .sort-stack { gap: 6px; }
+  .column-list .row { gap: 6px; }
+  .column-list .grow { flex-basis: 100%; }
+}

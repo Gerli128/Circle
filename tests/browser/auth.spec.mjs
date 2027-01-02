@@ -238,3 +238,28 @@ test('a suspended page checks elapsed time before processing the first click', a
   await expect(page.getByLabel('Username')).toBeVisible()
   expect(state.reports).toBe(0)
 })
+
+test('a keyboard commit acknowledged after expiry cannot reopen the grid or submit twice', async ({
+  context,
+  page,
+}) => {
+  const state = await idleFixture(context, page)
+  let finish
+  state.save = new Promise((resolve) => {
+    finish = resolve
+  })
+  await page.locator('[data-view=Table]').click()
+  await page.getByText('Edit table').click()
+  const room = page.getByLabel('Room (include building) row 1')
+  await room.fill('B-999')
+  await room.press('Tab')
+  await expect.poll(() => state.writes).toBe(1)
+  await page.clock.fastForward(301000)
+  await expect(page.getByLabel('Username')).toBeVisible()
+  const received = page.waitForResponse((response) => response.url().endsWith('/circle_apply'))
+  finish()
+  await received
+  await page.clock.runFor(100)
+  await expect(page.locator('dialog,#app')).toHaveCount(0)
+  expect(state.writes).toBe(1)
+})

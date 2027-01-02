@@ -46,7 +46,23 @@ test('a populated 00600 database keeps its mapping, attempts, data, and verifier
 
     const dir = new URL('../../supabase/migrations/', import.meta.url)
     const pending = (await readdir(dir)).filter(name => /^\d{14}_.+\.sql$/.test(name) && name.slice(0, 14) > '20261120000600')
-    for (const name of pending.sort()) await db.query(await readFile(new URL(name, dir), 'utf8'))
+    const archived = randomUUID()
+    for (const name of pending.sort()) {
+      if (name.startsWith('20261120001200')) {
+        await db.query("insert into public.people(id,english_name,deleted_at) values ($1,'Fictional archived',now())",[archived])
+        await db.query(`insert into public.relationships(person_a_id,person_b_id,closeness,tags,description)
+          values (least($1::uuid,$2::uuid),greatest($1::uuid,$2::uuid),5,'{Mentor}','A advised B')`,[first,archived])
+        await db.query(`insert into public.relationships(person_a_id,person_b_id,closeness,relationship_type)
+          values (least($1::uuid,$2::uuid),greatest($1::uuid,$2::uuid),1,'Acquaintances')`,[second,archived])
+      }
+      await db.query(await readFile(new URL(name, dir), 'utf8'))
+    }
+    const hidden = await db.query(`select classifications,description,tags,closeness from public.relationships
+      where $1 in (person_a_id,person_b_id) order by closeness`,[archived])
+    assert.deepEqual(hidden.rows, [
+      {classifications:['Acquaintance'],description:null,tags:[],closeness:1},
+      {classifications:[],description:'A advised B',tags:['Mentor'],closeness:5},
+    ])
 
     assert.deepEqual((await verifier()).rows, before.rows)
     const retained = await db.query(`select p.custom,p.deleted_at,c.phone,n.note_text,r.closeness,r.tags,r.classifications,m.group_id

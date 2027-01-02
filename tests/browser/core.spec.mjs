@@ -599,3 +599,24 @@ test('viewers cannot probe deletion or restore targets',async ({page}) => {
   }
   expect(await page.evaluate(() => calls)).toEqual([])
 })
+
+test('relationship chat rejects ambiguous peers and duplicates, previews one label removal with notes', async ({page}) => {
+  const q = await open(page)
+  await page.evaluate(() => directory.receive({...fixtureSnapshot, revision:'2', relationships:[{
+    id:'pair', person_a_id:'a', person_b_id:'c', classifications:['Friend','Roommate'], description:'Old notes',
+  }]}))
+  for (const suffix of ['Alex #labels: Family', '001 #labels: friend', '001 #labels: Chess', '001 #remove labels: Friend, Roommate']) {
+    await q.fill('/update 003 #relationship: ' + suffix)
+    await q.press('Enter')
+    await expect(page.locator('#commandStatus')).not.toBeEmpty()
+    await expect(page.locator('dialog')).not.toBeVisible()
+  }
+  await q.fill('/update 003 #relationship: 001 #remove labels: Roommate #description: New notes')
+  await q.press('Enter')
+  await expect(page.locator('dialog')).toContainText('New notes')
+  expect(await page.evaluate(() => calls)).toEqual([])
+  await page.click('#confirmCommand')
+  expect(await page.evaluate(() => calls[0].changes.relationships)).toEqual([{
+    operation:'upsert', id:'pair', person_a_id:'a', person_b_id:'c', classifications:'Friend', description:'New notes',
+  }])
+})

@@ -101,6 +101,8 @@ export async function makeBackup(directory) {
     let revision, photoKeys
     try {
       await source.query('begin isolation level repeatable read read only')
+      // A v4 manifest must never describe a pre-01200 dump.
+      await source.query('select classifications from public.relationships limit 0')
       const snapshot = (await source.query('select pg_export_snapshot() as id')).rows[0].id
       revision = (await source.query('select revision::text from public.circle_revision')).rows[0].revision
       photoKeys = (await source.query('select photo_key from public.people where photo_key is not null order by photo_key'))

@@ -143,6 +143,8 @@ test('idle authorization survives rotation, isolates devices and rejects stale r
   assert.equal((await device.rpc('circle_session_current')).data, false)
   assert.equal((await snapshot(device)).error.code, 'PT403')
   assert.ok((await save(device, {})).error)
+  assert.equal((await save(device,{relationships:[{id:link,operation:'delete'}]})).error.code,'PT403')
+  assert.deepEqual((await device.from('relationships').select('*')).data, [])
   for (const restore of [true,false])
     assert.equal((await save(device,profileDisposition([personA],restore))).error.code,'PT403')
   assert.deepEqual((await device.from('circle_revision').select('*')).data, [])
@@ -357,6 +359,14 @@ test('two simultaneous sessions synchronize adds, table/profile updates, notes, 
       { id: personB, operation:'upsert', student_id:'000022' }] })
     assert.equal(rejected.error?.code, '23505')
     assert.equal((await snapshot(editor.client)).data.revision, revision)
+
+    const baseRevision = revision
+    const racing = await Promise.all([editor, administrator].map(({client},index) =>
+      save(client,{relationships:[{...changeLink, classifications:index ? 'Family' : 'Ex-partner, Conflict'}]},baseRevision)))
+    assert.equal(racing.filter(result => result.error?.code === 'PT409').length,1)
+    revision = racing.find(result => !result.error).data
+    assert.deepEqual((await snapshot(viewer.client)).data.relationships[0].classifications,
+      racing[0].error ? ['Family'] : ['Ex-partner','Conflict'])
 
     const noRelationship = await seen(() => successfulSave(administrator.client, {
       relationships: [{ id: link, operation:'delete' }],
@@ -684,6 +694,10 @@ test('username login scales with the private roster and enforces the Shanghai se
 })
 
 test('encrypted backup creates, verifies, publishes with retention and restores database, Auth and photo', async () => {
+  // Keep a real pair in the encrypted dump and verify it through the restored snapshot.
+  await db.query("update public.people set deleted_at=null where id=$1",[personB])
+  await successfulSave(users.editor.client,{relationships:[{id:randomUUID(),operation:'upsert',
+    person_a_id:personA,person_b_id:personB,classifications:'Acquaintance, Partner',description:'Fictional backup pair'}]})
   const working = resolve(process.env.CIRCLE_BACKUP_WORK_DIR ?? 'backups')
   const folder = await mkdtemp(join(working, 'round-trip-'))
   const { destination, digest } = await makeBackup(folder)
@@ -722,6 +736,7 @@ test('encrypted backup creates, verifies, publishes with retention and restores 
   const restored = await snapshot(replica)
   assert.ifError(restored.error)
   assert.deepEqual(restored.data, original.data)
+  assert.deepEqual(restored.data.relationships[0].classifications,['Acquaintance','Partner'])
   const download = await replica.storage.from('circle-photos').download(photoKey)
   assert.ifError(download.error)
   assert.deepEqual(Buffer.from(await download.data.arrayBuffer()), photoBytes)

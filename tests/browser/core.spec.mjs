@@ -74,6 +74,7 @@ async function open(page, role = 'editor') {
       apply: async (rev, changes, photo) => {
         if (photo) window.photoSize = (await createImageBitmap(photo)).width
         calls.push({ rev, changes })
+        if (window.delayedSnapshot) return { revision: '3' }
         throw Error('Stale draft')
       },
     })
@@ -217,15 +218,12 @@ test('table filters, batch validation, cancellation and rejected save', async ({
   await page.getByText('＋ Row').click()
   const cell = page.getByLabel('Student ID row 4')
   await cell.evaluate((el) => {
-    const clipboardData = new DataTransfer()
-    clipboardData.setData('text/plain', '001\tJapan\r\n002\tBrazil\r\n')
-    el.dispatchEvent(
-      new ClipboardEvent('paste', {
-        clipboardData,
-        bubbles: true,
-        cancelable: true,
-      }),
-    )
+    // Firefox creates a separate DataTransfer for synthetic clipboard events.
+    const event = new ClipboardEvent('paste', {
+      clipboardData: new DataTransfer(), bubbles: true, cancelable: true,
+    })
+    event.clipboardData.setData('text/plain', '001\tJapan\r\n002\tBrazil\r\n')
+    el.dispatchEvent(event)
   })
   await page.getByText('Save changes').click()
   await expect(page.locator('#rowErrors')).toContainText('Row 4')
@@ -243,6 +241,30 @@ test('table filters, batch validation, cancellation and rejected save', async ({
   await expect(cell).toHaveValue('004')
   await page.getByText('Cancel').click()
   await expect(page.locator('tr')).toHaveCount(4)
+})
+
+test('an acknowledged save closes the draft while its snapshot is unavailable', async ({ page }) => {
+  const q = await open(page)
+  await page.evaluate(() => { window.delayedSnapshot = true })
+  await q.fill('001')
+  await page.getByText('Open full profile').click()
+  await page.getByText('Edit profile').click()
+  await page.locator('[name=room]').fill('Updated room')
+  await page.getByText('Save profile').click()
+  await expect(page.locator('dialog')).not.toBeVisible()
+  await expect(page.locator('.sync-line')).toHaveText('Saved. Waiting to load the latest directory.')
+  await expect(page.locator('main')).toHaveAttribute('inert', '')
+
+  await page.evaluate(() => directory.receive({ ...fixtureSnapshot, revision: '2' }))
+  await expect(page.locator('main')).toHaveAttribute('inert', '')
+  await page.evaluate(() => {
+    const [first, ...others] = fixtureSnapshot.people
+    directory.receive({ ...fixtureSnapshot, revision: '3', people: [{ ...first, room: 'Updated room' }, ...others] })
+  })
+  await expect(page.locator('.sync-line')).toHaveText('Saved.')
+  await expect(page.locator('main')).not.toHaveAttribute('inert', '')
+  await page.getByText('Open full profile').click()
+  await expect(page.locator('dialog')).toContainText('Updated room')
 })
 for (const role of ['administrator', 'editor', 'viewer'])
   test(role + ' profile controls', async ({ page }) => {
@@ -392,15 +414,12 @@ test('one draft spans pages, keyboard boundaries and hidden duplicate IDs', asyn
   await expect(page.locator('tbody tr')).toHaveCount(50)
   const last = page.getByLabel('Student ID row 50', { exact: true })
   await last.evaluate((el) => {
-    const clipboardData = new DataTransfer()
-    clipboardData.setData('text/plain', '0900\tJapan\n0102\tChile')
-    el.dispatchEvent(
-      new ClipboardEvent('paste', {
-        clipboardData,
-        bubbles: true,
-        cancelable: true,
-      }),
-    )
+    // Firefox creates a separate DataTransfer for synthetic clipboard events.
+    const event = new ClipboardEvent('paste', {
+      clipboardData: new DataTransfer(), bubbles: true, cancelable: true,
+    })
+    event.clipboardData.setData('text/plain', '0900\tJapan\n0102\tChile')
+    el.dispatchEvent(event)
   })
   await last.press('Enter')
   const next = page.getByLabel('Student ID row 51', { exact: true })
@@ -428,4 +447,172 @@ test('one draft spans pages, keyboard boundaries and hidden duplicate IDs', asyn
   await expect(next).toHaveValue('0901')
   await page.getByText('Cancel', { exact: true }).click()
   await expect(page.locator('.editgrid')).toHaveCount(0)
+})
+
+test('cell selection, caret, escape, copy, navigation and rejected keyboard save', async ({ page }) => {
+  await open(page)
+  await page.locator('[data-view=Table]').click()
+  const order = () => page.locator('th[data-id]').evaluateAll((th) => th.map((t) => t.dataset.id))
+  const view = await order()
+  await page.getByText('Edit table').click()
+  expect(await order()).toEqual(view)
+  const sid = page.getByLabel('Student ID row 1')
+  const country = page.getByLabel('Country row 1')
+  await sid.click()
+  await sid.press('ArrowRight')
+  await expect(country).toBeFocused()
+  await country.press('F2')
+  await country.press('ArrowLeft')
+  await expect(country).toBeFocused()
+  await country.press('Escape')
+  await country.press('x')
+  await expect(country).toHaveValue('x')
+  await country.press('Escape')
+  await expect(country).toHaveValue('Japan')
+  expect(
+    await country.evaluate((el) => {
+      const event = new ClipboardEvent('copy', {
+        clipboardData: new DataTransfer(), bubbles: true, cancelable: true,
+      })
+      el.dispatchEvent(event)
+      return event.clipboardData.getData('text/plain')
+    }),
+  ).toBe('Japan')
+  await country.press('Shift+Tab')
+  await expect(sid).toBeFocused()
+  expect(await page.evaluate(() => calls.length)).toBe(0)
+  await sid.fill('111')
+  await sid.press('Tab')
+  await expect(sid).toBeFocused()
+  await expect(sid).toHaveClass('rejected')
+  expect(await page.evaluate(() => calls[0].changes.people[0].id)).toBe('a')
+})
+
+test('mobile column controls, persistence, protected keys, reset and drag', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open(page, 'viewer')
+  await page.locator('[data-view=Table]').click()
+  await page.getByRole('button', { name: 'Columns', exact: true }).click()
+  await expect(page.getByLabel('Name', { exact: true })).toBeDisabled()
+  await expect(page.getByText('Add column')).toHaveCount(0)
+  await expect(page.getByText('Phone', { exact: true })).toHaveCount(0)
+  await page.getByLabel('Chinese name', { exact: true }).uncheck()
+  await page.getByLabel('Nicknames width').fill('211')
+  await page.getByLabel('Nicknames width').press('Tab')
+  await page.getByLabel('Move Nicknames up').click()
+  await page.getByLabel('Close', { exact: true }).click()
+  await open(page, 'viewer')
+  await page.locator('[data-view=Table]').click()
+  await expect(page.locator('th[data-id=cn]')).toHaveCount(0)
+  await expect(page.locator('th[data-id=nicknames]')).toHaveCSS('width', '211px')
+  await page.getByRole('button', { name: 'Columns', exact: true }).click()
+  await page.getByLabel('Chinese name', { exact: true }).check()
+  await page.getByLabel('Close', { exact: true }).click()
+  await expect(page.locator('th').nth(2)).toHaveText('Nicknames')
+  await page.getByRole('button', { name: 'Columns', exact: true }).click()
+  await page.getByText('Reset layout').click()
+  await page.getByLabel('Close', { exact: true }).click()
+  await expect(page.locator('th').nth(2)).toHaveText('Chinese name')
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.locator('th[data-id=nicknames]').dragTo(page.locator('th[data-id=cn]'))
+  await expect(page.locator('th').nth(2)).toHaveText('Nicknames')
+})
+
+test('filter and stacked sort preserve edits by ID and bulk fill uses only selected rows', async ({
+  page,
+}) => {
+  await open(page)
+  await page.locator('[data-view=Table]').click()
+  await page.getByText('Edit table').click()
+  await page.getByLabel('Room (include building) row 1').fill('New')
+  await page.locator('th[data-id=country]').click()
+  await page.locator('th[data-id=year]').click()
+  await expect(page.locator('tbody tr').first()).toHaveAttribute('data-person', 'b')
+  await page.getByLabel('Filter people').fill('003')
+  await expect(page.locator('tbody tr')).toHaveCount(1)
+  await page.getByLabel('Filter people').fill('')
+  await page.getByLabel('Select row 1').check()
+  await page.getByLabel('Select row 3').check()
+  await page.getByLabel('Fill column').selectOption('major')
+  page.once('dialog', (dialog) => dialog.accept('Math'))
+  await page.getByText('Fill selected').click()
+  await page.getByText('Save changes').click()
+  const changed = await page.evaluate(() => calls[0].changes.people)
+  expect(changed.find((p) => p.id === 'a').room).toBe('New')
+  expect(
+    changed
+      .filter((p) => p.major === 'Math')
+      .map((p) => p.id)
+      .sort(),
+  ).toEqual(['b', 'c'])
+})
+
+for (const width of [390,1280]) test('chat interpretation and guarded commands at ' + width, async ({page}) => {
+  await page.setViewportSize({width,height:800})
+  const q = await open(page,'administrator')
+  await page.evaluate(() => {
+    const [a,b,c] = fixtureSnapshot.people
+    directory.receive({...fixtureSnapshot,revision:'2',people:[
+      {...a,country:'Indonesia',birth_year:2003},
+      {...b,country:'Thailand'},
+      {...c,country:'Thailand',school_year:'2026'},
+    ]})
+  })
+  await q.fill('/search Indo or Thai school year 2026 age descending')
+  await expect(page.locator('#results')).toContainText('Filters: (Country = Indonesia OR Country = Thailand) AND School year = 2026 · Sort: age descending')
+  await expect(page.locator('.result-row')).toHaveCount(2)
+  await expect(page.locator('.result-row').first()).toContainText('Alex')
+  await q.fill('ME')
+  await expect(page.locator('.result-row')).toContainText('Rin Park')
+  await q.fill('/view 003')
+  await expect(page.locator('#results h2')).toContainText('Rin Park')
+  for (const text of ['delete Alex','/delete Alex','/delete 003']) {
+    await q.fill(text)
+    await q.press('Enter')
+    if (text === '/delete Alex') await expect(page.locator('#commandStatus')).toContainText('Ambiguous')
+  }
+  await expect(page.locator('dialog')).toContainText('Rin Park')
+  await page.getByRole('button',{name:'Cancel'}).click()
+  expect(await page.evaluate(() => calls)).toEqual([])
+  await q.fill('/delete where country:Thailand')
+  await q.press('Enter')
+  await expect(page.locator('dialog li')).toHaveCount(2)
+  page.once('dialog', dialog => dialog.accept())
+  await page.locator('#confirmDisposition').click()
+  await expect(page.locator('dialog')).toContainText('Stale draft')
+  expect(await page.evaluate(() => calls)).toEqual([{rev:'2',changes:{people:[
+    {id:'b',operation:'delete'},{id:'c',operation:'delete'},
+  ]}}])
+})
+
+test('viewers cannot probe deletion or restore targets',async ({page}) => {
+  const q = await open(page,'viewer')
+  for (const command of ['/delete Alex','/restore 003']) {
+    await q.fill(command)
+    await q.press('Enter')
+    await expect(page.locator('#commandStatus')).toContainText('Permission denied')
+  }
+  expect(await page.evaluate(() => calls)).toEqual([])
+})
+
+test('relationship chat rejects ambiguous peers and duplicates, previews one label removal with notes', async ({page}) => {
+  const q = await open(page)
+  await page.evaluate(() => directory.receive({...fixtureSnapshot, revision:'2', relationships:[{
+    id:'pair', person_a_id:'a', person_b_id:'c', classifications:['Friend','Roommate'], description:'Old notes',
+  }]}))
+  for (const suffix of ['Alex #labels: Family', '001 #labels: friend', '001 #labels: Chess', '001 #remove labels: Friend, Roommate']) {
+    await q.fill('/update 003 #relationship: ' + suffix)
+    await q.press('Enter')
+    await expect(page.locator('#commandStatus')).not.toBeEmpty()
+    await expect(page.locator('dialog')).not.toBeVisible()
+  }
+  await q.fill('/update 003 #relationship: 001 #remove labels: Roommate #description: New notes')
+  await q.press('Enter')
+  await expect(page.locator('dialog')).toContainText('New notes')
+  expect(await page.evaluate(() => calls)).toEqual([])
+  await page.click('#confirmCommand')
+  expect(await page.evaluate(() => calls[0].changes.relationships)).toEqual([{
+    operation:'upsert', id:'pair', person_a_id:'a', person_b_id:'c', classifications:'Friend', description:'New notes',
+  }])
 })

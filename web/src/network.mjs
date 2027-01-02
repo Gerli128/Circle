@@ -1,6 +1,6 @@
 import { displayName } from './directory-data.mjs'
 import { matches, palette } from './graph.mjs'
-import { closeness, derivedTypes, groupColors, networkView, normalize, suggestGroups } from './social.mjs'
+import { relationshipTypes, connectionTitle, groupColors, networkView, suggestGroups } from './social.mjs'
 import { mountThreeD } from './network-3d.mjs'
 
 const attributes = { year: 'School year', group: 'Class', country: 'Country', gender: 'Gender' }
@@ -86,7 +86,7 @@ function mapPanel(view, suggested, map, canvas, open, state) {
   }
 }
 
-export function mountNetwork(root, initial, canEdit, open, connect, editGroup, initialGroup) {
+export function mountNetwork(root, initial, canEdit, open, connect, editGroup, initialGroup, inspect) {
   root.innerHTML = `
     <div class="network-tools">
       <label class="network-mode">View <select aria-label="Network view">
@@ -100,10 +100,9 @@ export function mountNetwork(root, initial, canEdit, open, connect, editGroup, i
       ${canEdit ? '<button id="addLink">＋ Connection</button><button id="addGroup">＋ Group</button>' : ''}
     </div>
     <div class="graph-panel" hidden>
-      <label>Relationship type<select id="relationshipFilter"></select></label>
-      <label>Minimum closeness<select id="minimumCloseness">${closeness.map((name, index) =>
-        '<option value="' + (index + 1) + '">' + (index + 1) + ' · ' + name + '</option>',
-      ).join('')}</select></label>
+      <fieldset><legend>Relationship type · match any</legend>
+        ${relationshipTypes.map(type => '<label><input type="checkbox" name="kind" value="' + type + '"> ' + type + '</label>').join('')}
+      </fieldset>
       ${Object.entries(attributes).map(([id, label]) => '<label>' + label + '<select data-attribute="' + id + '"></select></label>').join('')}
       <label><input id="hideIsolates" type="checkbox"> Hide people without visible links</label>
       <label><input id="between" type="checkbox"> Between groups only</label>
@@ -128,9 +127,10 @@ export function mountNetwork(root, initial, canEdit, open, connect, editGroup, i
       <canvas aria-label="3D relationship network"></canvas><canvas aria-hidden="true"></canvas>
       <span class="loading" hidden>Preparing network…</span>
     </div>
-    <div class="legend"><span><i style="background:#63d7be"></i>Recorded connection · thickness shows closeness</span>
+    <div class="legend"><span><i style="background:#63d7be"></i>Recorded connection</span>
       <span><i style="background:#f1bb72"></i>Connections between groups</span>
-      <span>Dashed lines show profile-derived links</span></div>
+    </div>
+    <details id="edges"><summary>Inspect visible connections</summary><div></div></details>
     <p id="graphHint" class="network-guide" hidden>Drag to rotate. Right-drag or use two fingers to pan. Scroll or pinch to zoom.</p>
   `
   const $ = selector => root.querySelector(selector)
@@ -138,8 +138,7 @@ export function mountNetwork(root, initial, canEdit, open, connect, editGroup, i
   const mode = $('.network-mode select'), list = $('.people-list'), filters = $('.graph-panel')
   const groupPicker = $('#groupPicker select'), mutualPicker = $('#mutualPicker select')
   const state = {
-    mode: initialGroup ? 'group' : initial ? 'person' : 'overview', selected: initial, group: initialGroup ?? '', second: false, level: 1,
-    type: '', attributes: {}, hideIsolates: false, between: false, mutual: '', labels: true, matches: new Set(),
+    mode: initialGroup ? 'group' : initial ? 'person' : 'overview', selected: initial, group: initialGroup ?? '', second: false, types: [], attributes: {}, hideIsolates: false, between: false, mutual: '', labels: true, matches: new Set(),
   }
   let people = [], links = [], groups = [], suggested = [], renderer, view, threeD = false
   let mapWidth
@@ -149,6 +148,16 @@ export function mountNetwork(root, initial, canEdit, open, connect, editGroup, i
     mapPanel(view, suggested, map, map.querySelector('canvas'), open, state)
   })
   observer.observe(map)
+  function renderEdges() {
+    const names = new Map(people.map(p => [p.id, [displayName(p), p.sid].filter(Boolean).join(' · ')]))
+    $('#edges div').replaceChildren(...view.links.map(link => {
+      const button = document.createElement('button')
+      button.textContent = names.get(link.a) + ' ↔ ' + names.get(link.b) + ' · ' + connectionTitle(link)
+      button.onclick = () => inspect(link.id)
+      return button
+    }))
+  }
+  $('#edges').ontoggle = () => { if ($('#edges').open) renderEdges() }
 
   function toggle(button, target, visible) {
     target.hidden = !visible
@@ -184,6 +193,8 @@ export function mountNetwork(root, initial, canEdit, open, connect, editGroup, i
     }[state.mode]
     const visible = view.people.length
     const connections = view.links.length
+    $('#edges').hidden = !connections
+    if ($('#edges').open) renderEdges()
     $('.graph-info [role=status]').textContent = !people.length ? 'No people yet'
       : state.mode === 'overview' && !suggested.length ? 'No groups suggested from recorded ties'
       : visible + (visible === 1 ? ' person · ' : ' people · ') + (connections
@@ -194,7 +205,7 @@ export function mountNetwork(root, initial, canEdit, open, connect, editGroup, i
     $('#mutualPicker').hidden = state.mode !== 'person' || !current
     $('#groupPicker').hidden = state.mode !== 'group'
     $('#editGroup').hidden = !canEdit || state.mode !== 'group' || !selectedGroup || selectedGroup.suggested
-    $('#filters').textContent = state.type || state.level > 1 || Object.values(state.attributes).some(Boolean) ||
+    $('#filters').textContent = state.types.length || Object.values(state.attributes).some(Boolean) ||
       state.hideIsolates || state.between ? 'Filters •' : 'Filters'
     if (!list.hidden) {
       list.replaceChildren()
@@ -251,8 +262,7 @@ export function mountNetwork(root, initial, canEdit, open, connect, editGroup, i
     if (event.key === 'Enter' && state.matches.size === 1) choose([...state.matches][0])
   }
   filters.onchange = () => {
-    state.type = $('#relationshipFilter').value
-    state.level = +$('#minimumCloseness').value
+    state.types = [...filters.querySelectorAll('[name=kind]:checked')].map(input => input.value)
     state.attributes = Object.fromEntries([...filters.querySelectorAll('[data-attribute]')]
       .map(input => [input.dataset.attribute, input.value]))
     state.hideIsolates = $('#hideIsolates').checked
@@ -262,6 +272,7 @@ export function mountNetwork(root, initial, canEdit, open, connect, editGroup, i
   }
   $('#reset').onclick = () => {
     filters.querySelectorAll('select').forEach(select => { select.selectedIndex = 0 })
+    filters.querySelectorAll('[name=kind]').forEach(input => { input.checked = false })
     $('#hideIsolates').checked = $('#between').checked = false
     $('#graphLabels').checked = true
     filters.onchange()
@@ -274,13 +285,6 @@ export function mountNetwork(root, initial, canEdit, open, connect, editGroup, i
       links = relationships
       groups = manual
       suggested = suggestGroups(people, links)
-      const tags = new Map(derivedTypes.map(tag => [normalize(tag), tag]))
-      for (const link of links) {
-        for (const tag of link.tags) tags.set(normalize(tag), tags.get(normalize(tag)) ?? tag)
-      }
-      const tagOptions = [...tags.values()].sort().map(tag => [tag, tag])
-      if (![...tags.values()].includes(state.type)) state.type = ''
-      setOptions($('#relationshipFilter'), 'All types', tagOptions, state.type)
       for (const select of filters.querySelectorAll('[data-attribute]')) {
         const key = select.dataset.attribute
         const values = [...new Set(people.map(p => p[key]).filter(Boolean))].sort()

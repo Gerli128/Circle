@@ -38,8 +38,7 @@ export function fixture(count, dense = false) {
       id: 'link-' + k,
       person_a_id: people[j].id,
       person_b_id: people[i].id,
-      relationship_type: types[k % 7],
-      closeness: 1 + (k % 5),
+      classifications: k % 7 ? ['Friend', types[k % 7]] : ['Friend'],
       author_id: 'editor',
     })
   }
@@ -76,7 +75,7 @@ export async function mount(page, server, snapshot, role = 'editor') {
           if (
             revision === '1' &&
             changes.relationships.length === 1 &&
-            changes.relationships[0].closeness === '5'
+            changes.relationships[0].classifications === 'Friend, Family'
           )
             throw Error('Stale revision')
           throw Error('Unexpected write')

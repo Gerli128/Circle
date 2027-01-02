@@ -1,6 +1,25 @@
-export const closeness = [
-  'Acquaintances', 'Casual friends', 'Friends', 'Close friends', 'Very close friends',
+export const relationshipTypes = [
+  'Friend', 'Acquaintance', 'Roommate', 'Partner', 'Ex-partner', 'Family', 'Conflict',
 ]
+export const connectionTitle = link => link.tags.join(', ') || 'Unclassified'
+
+export function editLabels(existing, input, remove) {
+  if (input && remove) throw Error('Add or remove labels in separate updates.')
+  const result = new Set(existing)
+  for (const part of (input || remove || '').split(',')) {
+    if (!input && !remove) break
+    const type = relationshipTypes.find(name => normalize(name) === normalize(part))
+    if (!type) throw Error('Choose from ' + relationshipTypes.join(', ') + '.')
+    if (remove) {
+      if (!result.delete(type)) throw Error('That label is not recorded.')
+    } else {
+      if (result.has(type)) throw Error('That label is already recorded.')
+      result.add(type)
+    }
+  }
+  if (!result.size) throw Error('Choose at least one label. To remove a connection, open it in Network.')
+  return [...result]
+}
 
 export const groupColors = ['#63d7be', '#a9a0ff', '#f1bb72', '#7babf4', '#ef91b5', '#a4d97b']
 export const derivedTypes = ['Roommates', 'Classmates']
@@ -16,8 +35,7 @@ export const labels = (value) => {
 
 export const pairKey = (a, b) => [a, b].sort().join('/')
 export const otherPerson = (link, id) => link.a === id ? link.b : link.a
-export const isFriendship = (link) => !link.derived && +link.level >= 2 &&
-  !link.tags?.some(tag => normalize(tag) === 'conflict') && !['Conflict', ...derivedTypes].includes(link.type)
+export const isFriendship = link => !link.derived && link.tags.includes('Friend')
 
 export function derivedConnections(people, type) {
   const buckets = new Map()
@@ -55,8 +73,8 @@ export function suggestGroups(people, links) {
   const ids = people.map(p => p.id).sort()
   const graph = new Map(ids.map(id => [id, []]))
   for (const edge of links.filter(isFriendship)) {
-    graph.get(edge.a)?.push([edge.b, +edge.level])
-    graph.get(edge.b)?.push([edge.a, +edge.level])
+    graph.get(edge.a)?.push([edge.b, 1])
+    graph.get(edge.b)?.push([edge.a, 1])
   }
   const degree = new Map(ids.map(id => [id, graph.get(id).reduce((sum, [, weight]) => sum + weight, 0)]))
   const total = [...degree.values()].reduce((sum, weight) => sum + weight, 0)
@@ -98,7 +116,7 @@ export function suggestGroups(people, links) {
 }
 
 export function networkView(people, links, groups, suggested, state) {
-  const { mode, selected, group, level, type, second, attributes, hideIsolates, between, mutual } = state
+  const { mode, selected, group, second, attributes, hideIsolates, between, mutual } = state
   const memberships = new Map()
   for (const [index, cluster] of suggested.entries()) {
     for (const id of cluster.members) memberships.set(id, index)
@@ -118,25 +136,13 @@ export function networkView(people, links, groups, suggested, state) {
   const base = people.filter(p => Object.entries(attributes).every(([key, value]) => !value || p[key] === value) ||
     (mode === 'person' && p.id === selected))
   const eligible = new Set(base.map(p => p.id))
-  const isDerived = derivedTypes.includes(type)
-  let filtered = isDerived ? derivedConnections(base, type) : links.filter(l =>
-    +l.level >= level && (!type || l.tags?.some(tag => normalize(tag) === normalize(type))))
+  const selectedTypes = state.types ?? []
+  let filtered = links.filter(link => !selectedTypes.length || link.tags.some(tag => selectedTypes.includes(tag)))
   filtered = filtered.filter(l => eligible.has(l.a) && eligible.has(l.b))
   let visible = eligible
   let direct = new Set()
   if (mode === 'person') {
     const recorded = filtered
-    if (!type && level === 1) {
-      const pairs = new Map(filtered.map(link => [pairKey(link.a, link.b), link]))
-      for (const kind of derivedTypes) {
-        for (const edge of derivedConnections(base, kind).filter(l => l.a === selected || l.b === selected)) {
-          const key = pairKey(edge.a, edge.b)
-          const previous = pairs.get(key)
-          pairs.set(key, previous ? { ...previous, tags: [...new Set([...previous.tags, kind])] } : edge)
-        }
-      }
-      filtered = [...pairs.values()]
-    }
     direct = mutual ? mutualConnections(recorded, selected, mutual) : neighbors(filtered, selected)
     visible = new Set([selected, ...direct, ...(mutual ? [mutual] : [])])
     if (mutual) filtered = recorded

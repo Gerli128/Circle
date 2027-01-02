@@ -95,14 +95,15 @@ try {
         if ($('#open').hidden) throw Error('Selection failed')
         $('#reset').click()
         start = now()
-        $('select').value = 'Friends'
-        $('select').dispatchEvent(new Event('change', { bubbles: true }))
+        $('.network-mode select').value = 'full'
+        $('.network-mode select').dispatchEvent(new Event('change', { bubbles: true }))
+        $('[name=kind][value=Family]').click()
         document.body.offsetHeight
         result.filter = now() - start
         if (
           !$('.graph-info span').textContent.includes(
             snapshot.relationships.filter(
-              (e) => e.relationship_type === 'Friends',
+              (e) => e.classifications.includes('Family'),
             ).length + ' connections',
           )
         )
@@ -110,7 +111,7 @@ try {
         $('#reset').click()
         await frame()
         snapshot.revision = '2'
-        snapshot.relationships[0].closeness = 5
+        snapshot.relationships[0].classifications = ['Conflict']
         start = now()
         directory.receive(snapshot)
         while (!$('.loading').hidden) {

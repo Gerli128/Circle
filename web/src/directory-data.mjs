@@ -14,11 +14,19 @@ export const profileFields = {
   track: 'academic_track',
 }
 
+// Custom field IDs occupy a separate UUID namespace from built-in keys.
+const fieldId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
+function customValues(row) {
+  return Object.fromEntries(Object.keys(row).filter(key => fieldId.test(key) && row[key]?.trim())
+    .sort().map(key => [key, row[key].trim()]))
+}
+
 export function toProfile(person, administrator) {
   const row = Object.fromEntries(Object.entries(profileFields).map(([key, column]) => [column, person[key]?.trim() || null]))
   const [month, day] = (person.birthday ?? '').split('-')
   return {
     id: person.id,
+    custom: customValues(person),
     ...row,
     nicknames: labels(person.nicknames).join(', '),
     birth_year: person.birthYear || null,
@@ -43,6 +51,7 @@ export function fromSnapshot(snapshot) {
       const noteRows = notesByPerson.get(row.id) ?? []
       return {
         id: row.id,
+        ...customValues(row.custom ?? {}),
         ...Object.fromEntries(Object.entries(profileFields).map(([key, column]) => [key, row[column] ?? ''])),
         nicknames: (row.nicknames ?? []).join(', '),
         birthday,
@@ -57,9 +66,11 @@ export function fromSnapshot(snapshot) {
       id: row.id,
       a: row.person_a_id,
       b: row.person_b_id,
-      tags: row.tags ?? (row.relationship_type ? [row.relationship_type] : []),
-      type: row.relationship_type ?? row.tags?.[0] ?? 'Recorded',
-      level: String(row.closeness),
+      tags: row.classifications ?? [],
+      type: row.classifications?.[0] ?? 'Unclassified',
+      level: 3, // Uniform spring and stroke parameters in both renderers.
+      legacyLevel: row.closeness,
+      legacy: [...new Set([...(row.tags ?? []), row.relationship_type].filter(Boolean))],
       description: row.description ?? '',
       author: row.author_id,
     })),
@@ -77,8 +88,7 @@ function relationship(link) {
   const [person_a_id, person_b_id] = [link.a, link.b].sort()
   return {
     id: link.id, person_a_id, person_b_id,
-    ...(link.tags ? { tags: labels(link.tags.join(',')).join(', ') } : { relationship_type: link.type }),
-    closeness: link.level, description: link.description || null,
+    classifications: link.tags.join(', '), description: link.description || null,
   }
 }
 

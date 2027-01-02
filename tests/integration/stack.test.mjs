@@ -1,3 +1,4 @@
+import {profileDisposition} from '../../web/src/sheet.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
@@ -118,6 +119,40 @@ test('authentication, HttpOnly session, origin checks, rotation, logout and sign
   assert.equal((await snapshot(revoked)).error?.code, 'PT403')
 })
 
+test('idle authorization survives rotation, isolates devices and rejects stale reports', async () => {
+  const api = (input, cookie = '') => fetch(origin+'/api/session', {
+    method: 'POST', headers: { Origin: origin, 'Content-Type':'application/json', Cookie: cookie },
+    body: JSON.stringify(input),
+  })
+  const login = await api({ action:'login', email:users.editor.email, password })
+  const { accessToken, idle } = await login.json()
+  const device = createClient(url, key, { accessToken: async () => accessToken })
+  const activity = previous => device.rpc('circle_idle', { previous })
+  const next = await activity(idle.version)
+  assert.ifError(next.error)
+  assert.notEqual(next.data.version, idle.version)
+  assert.equal((await activity(next.data.version)).data.version, next.data.version)
+  await pause(1050)
+  assert.equal((await activity(idle.version)).data.version, next.data.version)
+  const refresh = await api({action:'refresh'}, login.headers.get('set-cookie').split(';')[0])
+  assert.equal((await refresh.json()).idle.version, next.data.version)
+  const aged = await db.query(`update circle_private.session_activity
+    set last_input=clock_timestamp()-interval '300 seconds' where session_id=$1
+    returning last_input::text`, [idle.id])
+  assert.equal((await activity(aged.rows[0].last_input)).data, null)
+  assert.equal((await device.rpc('circle_session_current')).data, false)
+  assert.equal((await snapshot(device)).error.code, 'PT403')
+  assert.ok((await save(device, {})).error)
+  assert.equal((await save(device,{relationships:[{id:link,operation:'delete'}]})).error.code,'PT403')
+  assert.deepEqual((await device.from('relationships').select('*')).data, [])
+  for (const restore of [true,false])
+    assert.equal((await save(device,profileDisposition([personA],restore))).error.code,'PT403')
+  assert.deepEqual((await device.from('circle_revision').select('*')).data, [])
+  assert.equal((await api({action:'refresh'}, refresh.headers.get('set-cookie').split(';')[0])).status,401)
+  assert.ifError((await snapshot(users.editor.client)).error)
+  assert.ifError((await snapshot(users.administrator.client)).error)
+})
+
 test('schema, approval, roles and RLS enforce restrictions in database and storage', async () => {
   const { editor, viewer, administrator, pending } = users
   const rls = await db.query(`select relname,relrowsecurity from pg_class
@@ -206,6 +241,14 @@ test('two simultaneous sessions synchronize adds, table/profile updates, notes, 
     const picture = await viewer.client.storage.from('circle-photos').download(photoKey)
     assert.ifError(picture.error)
     assert.deepEqual(Buffer.from(await picture.data.arrayBuffer()), photoBytes)
+    const unattended = createClient(url, key, options)
+    assert.ifError((await unattended.auth.signInWithPassword({ email: viewer.email, password })).error)
+    const { data: grant } = await unattended.rpc('circle_idle')
+    assert.ifError((await unattended.storage.from('circle-photos').download(photoKey)).error)
+    await db.query(`insert into circle_private.session_activity values
+      ($1,now()-interval '301 seconds',now()-interval '301 seconds')`, [grant.id])
+    assert.ok((await unattended.storage.from('circle-photos').download(photoKey)).error)
+    assert.ifError((await viewer.client.storage.from('circle-photos').download(photoKey)).error)
     assert.ok((await createClient(url, key, options).storage.from('circle-photos').download(photoKey)).error)
     assert.ok((await fetch(url+'/storage/v1/object/public/circle-photos/'+photoKey)).status >= 400)
 
@@ -213,7 +256,7 @@ test('two simultaneous sessions synchronize adds, table/profile updates, notes, 
       people: [{ ...profile, room: 'A-253', phone: '000-000-0000', nicknames: 'Alias A, Alias B, alias a' }],
       notes: [{ id: note, operation:'upsert', person_id: personA, note_text:'Fictional note' }],
       relationships: [{ id: link, operation:'upsert', person_a_id: personB, person_b_id: personA,
-        relationship_type:'Friends', closeness:'5', description:'Fictional connection' }],
+        classifications:'Friend, Roommate', description:'Fictional connection' }],
     }))
     assert.equal(updated.people.find(row => row.id === personA).room, 'A-253')
     assert.deepEqual(updated.people.find(row => row.id === personA).nicknames, ['Alias A','Alias B'])
@@ -228,13 +271,14 @@ test('two simultaneous sessions synchronize adds, table/profile updates, notes, 
     assert.equal((await save(editor.client, { people: [{ id: personB, operation:'delete' }] })).error?.code, 'PT403')
 
     const changeLink = { id: link, operation:'upsert', person_a_id:personA, person_b_id:personB,
-      relationship_type:'Conflict', closeness:'2' }
+      classifications:'Conflict', description:'Updated context' }
     const batch = { relationships:[changeLink] }
     assert.equal((await save(viewer.client, batch)).error?.code, 'PT403')
     assert.equal((await save(editor.client, {relationships:[{id:link, operation:'delete'}]})).error?.code, 'PT403')
     const oldRevision = revision
     const edited = await seen(() => successfulSave(editor.client, batch))
-    assert.equal(edited.relationships[0].relationship_type, 'Conflict')
+    assert.deepEqual(updated.relationships[0].classifications, ['Friend','Roommate'])
+    assert.deepEqual(edited.relationships[0].classifications, ['Conflict'])
     assert.equal(edited.relationships[0].author_id, administrator.id)
     const groupA = randomUUID(), groupB = randomUUID()
     const group = (id, name, members) => ({ id, operation:'upsert', name, member_ids: members.join(',') })
@@ -243,10 +287,50 @@ test('two simultaneous sessions synchronize adds, table/profile updates, notes, 
     }))
     assert.deepEqual(createdGroups.groups.map(row => row.name), ['Fictional Art','Fictional Chess'])
     assert.deepEqual(createdGroups.groups.map(row => row.member_ids.length), [1,2])
+    const field = {id:randomUUID(),operation:'upsert',name:'Credits',kind:'number'}
+    for (const client of [viewer.client,editor.client])
+      assert.equal((await save(client,{fields:[field]})).error?.code,'PT403')
+    for (const name of ['  ','Phone','Student ID','x'.repeat(49)])
+      assert.ok((await save(administrator.client,{fields:[{...field,name}]})).error)
+    await seen(() => successfulSave(administrator.client,{fields:[field]}))
+    const custom = {[field.id]:'12.5'}
+    for (const bad of [{phone:'123'},{[field.id]:'oops'}])
+      assert.equal((await save(editor.client,{people:[{...profile,custom:bad}]})).error?.code,'PT400')
+    await seen(() => successfulSave(editor.client,{people:[{...profile,custom}]}))
+    const renamed = await seen(() => successfulSave(administrator.client,{fields:[{...field,name:'Points'}]}))
+    assert.equal(renamed.fields[0].name,'Points')
+    assert.deepEqual(renamed.people.find(p=>p.id===personA).custom,custom)
+    const deletion = profileDisposition([personA])
+    assert.equal((await save(viewer.client,deletion)).error.code,'PT403')
+    assert.equal((await save(administrator.client,deletion,String(Number(revision)-1))).error.code,'PT409')
+    const archived = await seen(() => successfulSave(administrator.client,deletion))
+    assert.deepEqual(archived.people.map(p=>p.id),[personB])
+    assert.deepEqual(archived.notes,[])
+    assert.deepEqual(archived.relationships,[])
+    assert.deepEqual(archived.trash,[])
+    assert.equal((await snapshot(administrator.client)).data.trash[0].id,personA)
+    for (const [table,key,value] of [['people','id',personA],['person_notes','id',note],
+      ['relationships','id',link],['circle_group_members','person_id',personA]])
+      assert.deepEqual((await editor.client.from(table).select('*').eq(key,value)).data,[])
+    assert.ok((await viewer.client.storage.from('circle-photos').download(photoKey)).error)
+    for (const forbidden of [{people:[profile]},{people:[{id:personA,operation:'restore'}]},
+      {groups:[{id:groupA,operation:'delete'}]},{relationships:[changeLink]}])
+      assert.equal((await save(editor.client,forbidden)).error?.code,'PT403')
+    await seen(()=>successfulSave(editor.client,{groups:[group(groupA,'Chess',[personB])]}))
+    const restored = await seen(()=>successfulSave(administrator.client,profileDisposition([personA],true)))
+    assert.equal(restored.notes[0].id,note)
+    assert.equal(restored.relationships[0].id,link)
+    assert.deepEqual(restored.groups.find(g=>g.id===groupA).member_ids,[personA,personB].sort())
+    assert.deepEqual(restored.people.find(p=>p.id===personA).custom,custom)
+    assert.equal((await snapshot(administrator.client)).data.people.find(p=>p.id===personA).phone,'000-000-0000')
+    assert.ifError((await viewer.client.storage.from('circle-photos').download(photoKey)).error)
+    const removed = await seen(()=>successfulSave(administrator.client,{fields:[{id:field.id,operation:'delete'}]}))
+    assert.deepEqual(removed.people.find(p=>p.id===personA).custom,{})
+    await seen(()=>successfulSave(administrator.client,{fields:[{...field,id:randomUUID()}]}))
     assert.equal((await save(viewer.client, { groups: [group(groupA,'Denied',[])] })).error?.code, 'PT403')
     assert.equal((await save(editor.client, { groups: [group(groupA,'Stale',[])] }, oldRevision)).error?.code, 'PT409')
     assert.equal((await save(editor.client, { groups: [group(groupA,'Bad member',[randomUUID()])] })).error?.code, '23503')
-    assert.equal((await save(editor.client, { relationships: [{ ...changeLink, id:randomUUID(), tags:'Music' }] })).error?.code, '23505')
+    assert.equal((await save(editor.client, { relationships: [{ ...changeLink, id:randomUUID(), classifications:'Family' }] })).error?.code, '23505')
     const groupChanges = await seen(() => successfulSave(administrator.client, {
       groups: [group(groupA,'Fictional Games',[personB]), {id:groupB,operation:'delete'}],
     }))
@@ -255,12 +339,12 @@ test('two simultaneous sessions synchronize adds, table/profile updates, notes, 
     assert.ok(groupAudit.rows.some(row => row.changed_fields.includes('person_id')))
     await seen(() => successfulSave(editor.client, { groups:[{id:groupA,operation:'delete'}] }))
 
-    assert.equal((await save(administrator.client, {relationships:[{...changeLink, closeness:'5'}]}, oldRevision)).error?.code, 'PT409')
+    assert.equal((await save(administrator.client, {relationships:[{...changeLink, classifications:'Friend'}]}, oldRevision)).error?.code, 'PT409')
     for (const invalid of [
       {id:randomUUID(),person_a_id:personB,person_b_id:personA},
-      {person_b_id:personA}, {person_b_id:randomUUID()}, {closeness:'6'},
+      {person_b_id:personA}, {person_b_id:randomUUID()}, {closeness:'6'}, {classifications:'Friend, Friend'}, {classifications:'Chess'}, {classifications:''},
     ]) assert.ok((await save(editor.client, {relationships:[{...changeLink,...invalid}]})).error)
-    assert.equal((await snapshot(viewer.client)).data.relationships[0].closeness, 2)
+    assert.equal((await snapshot(viewer.client)).data.relationships[0].description, 'Updated context')
 
     const stale = revision
     const changes = { people: [{ ...profile, room:'A-254' }] }
@@ -275,6 +359,14 @@ test('two simultaneous sessions synchronize adds, table/profile updates, notes, 
       { id: personB, operation:'upsert', student_id:'000022' }] })
     assert.equal(rejected.error?.code, '23505')
     assert.equal((await snapshot(editor.client)).data.revision, revision)
+
+    const baseRevision = revision
+    const racing = await Promise.all([editor, administrator].map(({client},index) =>
+      save(client,{relationships:[{...changeLink, classifications:index ? 'Family' : 'Ex-partner, Conflict'}]},baseRevision)))
+    assert.equal(racing.filter(result => result.error?.code === 'PT409').length,1)
+    revision = racing.find(result => !result.error).data
+    assert.deepEqual((await snapshot(viewer.client)).data.relationships[0].classifications,
+      racing[0].error ? ['Family'] : ['Ex-partner','Conflict'])
 
     const noRelationship = await seen(() => successfulSave(administrator.client, {
       relationships: [{ id: link, operation:'delete' }],
@@ -602,6 +694,10 @@ test('username login scales with the private roster and enforces the Shanghai se
 })
 
 test('encrypted backup creates, verifies, publishes with retention and restores database, Auth and photo', async () => {
+  // Keep a real pair in the encrypted dump and verify it through the restored snapshot.
+  await db.query("update public.people set deleted_at=null where id=$1",[personB])
+  await successfulSave(users.editor.client,{relationships:[{id:randomUUID(),operation:'upsert',
+    person_a_id:personA,person_b_id:personB,classifications:'Acquaintance, Partner',description:'Fictional backup pair'}]})
   const working = resolve(process.env.CIRCLE_BACKUP_WORK_DIR ?? 'backups')
   const folder = await mkdtemp(join(working, 'round-trip-'))
   const { destination, digest } = await makeBackup(folder)
@@ -640,6 +736,7 @@ test('encrypted backup creates, verifies, publishes with retention and restores 
   const restored = await snapshot(replica)
   assert.ifError(restored.error)
   assert.deepEqual(restored.data, original.data)
+  assert.deepEqual(restored.data.relationships[0].classifications,['Acquaintance','Partner'])
   const download = await replica.storage.from('circle-photos').download(photoKey)
   assert.ifError(download.error)
   assert.deepEqual(Buffer.from(await download.data.arrayBuffer()), photoBytes)

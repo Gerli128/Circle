@@ -148,6 +148,15 @@ export default async function session(req, res) {
         return reply(res, 401, { error: invalidSession })
       }
     }
+    const member = createClient(VITE_SUPABASE_URL, VITE_SUPABASE_PUBLISHABLE_KEY, {
+      accessToken: async () => data.session.access_token,
+    })
+    const { data: idle, error: idleError } = await member.rpc('circle_idle')
+    if (idleError) throw idleError
+    if (!idle?.remaining) {
+      writeCookie('', 0)
+      return reply(res, 401, { error: invalidSession })
+    }
     const seconds = usernameMode ? Math.min(43200, dailyExpiresAt - Math.floor(Date.now() / 1000)) : 43200
     if (!(seconds > 0)) {
       writeCookie('', 0)
@@ -158,7 +167,7 @@ export default async function session(req, res) {
       accessToken: data.session.access_token,
       expiresAt: usernameMode ? Math.min(data.session.expires_at, dailyExpiresAt) : data.session.expires_at,
       ...(usernameMode ? { dailyExpiresAt } : {}),
-      userId: data.user.id,
+      userId: data.user.id, idle,
     })
   } catch {
     return reply(res, 503, { error: 'The session service is temporarily unavailable.' })

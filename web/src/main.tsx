@@ -2,9 +2,12 @@ import { createClient } from '@supabase/supabase-js'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { mountDirectory } from './directory.mjs'
+import { saveDirectoryChanges } from './directory-save.mjs'
+import { deadline, watchIdle } from './inactivity.mjs'
 import './circle.css'
 
-type Session = { accessToken: string; expiresAt: number; userId: string; dailyExpiresAt?: number }
+type Idle = { id: string; version: string; remaining: number }
+type Session = { idle: Idle; until: number; accessToken: string; expiresAt: number; userId: string; dailyExpiresAt?: number }
 type Role = 'administrator' | 'editor' | 'viewer'
 type Access = { role: Role | null; unlocked: boolean }
 type Account = { user_id: string; email: string; role: Role | null; status: 'active' | 'disabled' | null }
@@ -15,19 +18,21 @@ type DailyLoginAccount = {
   username: string | null
   email_confirmed: boolean
 }
-type Snapshot = { revision: string; people: unknown[]; notes: unknown[]; relationships: unknown[]; groups?: unknown[] }
+type Snapshot = { revision: string; people: { id: string }[]; notes: unknown[]; relationships: unknown[]; groups?: unknown[] }
 
 const url = import.meta.env.VITE_SUPABASE_URL
 const publishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY
 const usernameMode = import.meta.env.VITE_CIRCLE_DAILY_LOGIN === 'true'
 let session: Session | null = null
 const client = url && publishableKey ? createClient(url, publishableKey, {
+  global: { fetch: (input, init) => fetch(input, { ...init, cache: "no-store" }) },
   accessToken: async () => session?.accessToken ?? null,
 }) : null
 const sessionBus = typeof BroadcastChannel === 'function' ? new BroadcastChannel('circle-session') : null
 
 async function sessionRequest(action: string, input: Record<string, string> = {}): Promise<Session | null> {
   const request = async () => {
+    const started = Date.now()
     const response = await fetch('/api/session', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -36,23 +41,32 @@ async function sessionRequest(action: string, input: Record<string, string> = {}
     if (response.status === 401 && action === 'refresh') return null
     const result = await response.json()
     if (!response.ok) throw new Error(result.error)
-    return action === 'logout' ? null : result
+    if (action === 'logout') return null
+    result.until = deadline(result.idle, started, result.dailyExpiresAt)
+    if (!result.until || Date.now() >= result.until || localStorage.getItem('circle-idle:' + result.idle.id) === 'false') return null
+    return result
   }
   return navigator.locks ? navigator.locks.request('circle-session', request) : request()
 }
 
-function rpcMessage(code = '', detail?: string) {
-  return code === 'PT409' ? 'Someone else saved changes. Copy any edits you need, then cancel and reopen the record.'
+function rpcMessage(code = '', detail?: string, status?: number) {
+  return code === 'PT409' ? 'Someone else saved changes while this draft was open. Copy your edits, close or cancel the draft, then reopen the latest record.'
+      : status === 401 || ['PGRST301', 'PGRST303', 'PT401'].includes(code) ? 'Your session is no longer valid. Copy your edits and sign in again.'
       : code === '23505' ? 'That student ID, pair or group name is already in use.'
       : ['23502', '23503', '23514', '22P02', '22003'].includes(code) ? 'A value or reference is invalid. Check the form and try again.'
-      : code?.startsWith('PT4') && detail ? detail : 'Circle could not complete the request. Try again.'
+      : code?.startsWith('PT4') && detail ? detail
+      : status === 403 || ['PT403', '42501'].includes(code) ? 'You do not have permission to make this change. Check your Circle access.'
+      : 'Circle could not complete the request. Try again.'
 }
+
+const unknownSave = 'Circle could not confirm the save. Check the latest record before retrying.'
 
 async function rpc<T>(name: string, args = {}): Promise<T> {
   if (!client) throw new Error('Circle is not configured.')
-  const { data, error } = await client.rpc(name, args)
+  const { data, error, status } = await client.rpc(name, args)
   if (error) {
-    const message = rpcMessage(error.code,error.message)
+    const message = name === 'circle_apply' && (status === 0 || status >= 500)
+      ? unknownSave : rpcMessage(error.code, error.message, status)
     throw Object.assign(new Error(message), { code: error.code })
   }
   return data as T
@@ -181,6 +195,7 @@ function Directory({ role, userId, checkAccess }: { role: Role; userId: string; 
   useEffect(() => {
     if (!client || !surface.current || !dialog.current) return
     const supabase = client
+    const sessionId = session?.idle.id
     let disposed = false
     let request: Promise<void> | undefined
     let reloadAgain = false
@@ -205,45 +220,58 @@ function Directory({ role, userId, checkAccess }: { role: Role; userId: string; 
         }
         return photos.get(key)
       },
-      async apply(expected_revision: string, changes: {people: unknown[]}, photo?: Blob) {
+      async apply(revision: string, changes: { people: unknown[] }, photo: Blob | undefined, baseline: Snapshot['people']) {
         let committed: string
+        const loadSnapshot = async () => {
+          if (disposed || session?.idle.id !== sessionId) throw new Error('Session ended.')
+          return rpc<Snapshot>('circle_snapshot')
+        }
         try {
+          let image: string | undefined
           if (photo) {
             if (changes.people.length !== 1) throw new Error('Choose one profile for the photo.')
-            const data = await new Promise<string>((resolve, reject) => {
+            image = await new Promise<string>((resolve, reject) => {
               const reader = new FileReader()
               reader.onload = () => resolve(String(reader.result).split(',')[1])
-              reader.onerror = reject
+              reader.onerror = () => reject(new Error('The photo could not be read. Choose the file again.'))
               reader.readAsDataURL(photo)
             })
+          }
+          const write = async (expected_revision: string) => {
+            if (disposed || session?.idle.id !== sessionId || session?.userId !== userId)
+              throw new Error('Your session is no longer valid. Copy your edits and sign in again.')
+            if (!image) return rpc<string>('circle_apply', { expected_revision, changes })
             const response = await fetch('/api/rpc/circle_apply', {
               method: 'POST',
-              headers: { Authorization: 'Bearer '+session?.accessToken, 'Content-Type': 'application/json' },
-              body: JSON.stringify({profile: changes.people[0], revision: expected_revision, image: data}),
+              headers: { Authorization: 'Bearer ' + session?.accessToken, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ profile: changes.people[0], revision: expected_revision, image }),
+            }).catch(() => { throw new Error(unknownSave) })
+            const result = (await response.json().catch(() => null)) ?? {}
+            if (response.ok && typeof result.revision === 'string') return result.revision
+            const cleanupPending = result.cleanupPending ?? (result.code === 'PT409')
+            const message = result.code === 'UPLOAD' ? 'The photo could not be uploaded. Check your connection and Circle access.'
+              : result.code === 'UNKNOWN' || response.ok || response.status >= 500 ? unknownSave
+              : response.status === 400 && !result.code ? 'The photo could not be saved. Choose a valid photo and try again.'
+              : rpcMessage(result.code, result.message, response.status)
+            throw Object.assign(new Error(message + (cleanupPending ? ' Private photo cleanup could not be confirmed.' : '')), {
+              code: result.code,
+              cleanupPending,
             })
-            const result = await response.json()
-            if (!response.ok) {
-              const message = result.code === 'UPLOAD' ? 'The photo could not be uploaded.'
-                : result.code === 'UNKNOWN' ? 'Save status unknown. Check the latest profile before retrying.'
-                : rpcMessage(result.code)
-              throw new Error(message + (result.cleanupPending ? ' Private photo cleanup could not be confirmed.' : ''))
-            }
-            committed = result.revision
-          } else committed = await rpc<string>('circle_apply', { expected_revision, changes })
+          }
+          committed = await saveDirectoryChanges({ revision, changes, baseline, write, loadSnapshot })
         } catch (error) {
           void reload()
           throw error
         }
-        try {
-          return await rpc<Snapshot>('circle_snapshot')
-        } catch {
-          void reload()
-          throw new Error(`Saved as revision ${committed}. The latest directory could not be loaded yet.`)
-        }
+        const snapshot = await loadSnapshot().catch(() => null)
+        if (snapshot && BigInt(snapshot.revision) >= BigInt(committed)) return snapshot
+        void reload()
+        return { revision: committed }
       },
     })
 
-    function reload() {
+    function reload(): Promise<void> {
+      if (disposed) return Promise.resolve()
       if (request) {
         reloadAgain = true
         return request
@@ -304,6 +332,7 @@ function Directory({ role, userId, checkAccess }: { role: Role; userId: string; 
       window.removeEventListener('offline', offline)
       void supabase.removeChannel(channel)
       for (const value of photos.values()) if (value) URL.revokeObjectURL(value)
+      photos.clear()
       directory.dispose()
     }
   }, [role, userId, checkAccess, retry])
@@ -339,19 +368,26 @@ function App() {
 
   const checkAccess = useCallback(async () => {
     if (!session) return false
-    const userId = session.userId
+    const active = session.idle.id
     try {
       const next = await rpc<Access>('circle_access')
-      if (session?.userId !== userId) return false
+      if (session?.idle.id !== active) return false
+      if (usernameMode && !next.unlocked) {
+        setSession(null)
+        return false
+      }
       setAccess(next)
       return next.unlocked
     } catch {
       return false
     }
-  }, [])
+  }, [setSession])
 
   const refresh = useCallback(async () => {
+    const before = session
     const next = await sessionRequest('refresh')
+    if (session !== before) return
+    if (before && next && before.idle.id !== next.idle.id) return setSession(null)
     setSession(next)
     if (next) await checkAccess()
   }, [checkAccess, setSession])
@@ -363,7 +399,9 @@ function App() {
       return
     }
     void refresh().catch(error => setNotice(error.message)).finally(() => setBusy(false))
-    const signOutOtherTab = () => { setSession(null); setNotice('Signed out.') }
+    const signOutOtherTab = (event: MessageEvent) => {
+      if (session && event.data === session.idle.id) { setSession(null); setNotice('Signed out.') }
+    }
     sessionBus?.addEventListener('message', signOutOtherTab)
     return () => sessionBus?.removeEventListener('message', signOutOtherTab)
   }, [refresh, setSession])
@@ -377,22 +415,22 @@ function App() {
     return () => clearInterval(timer)
   }, [current, refresh])
 
-  const dailyExpiresAt = current?.dailyExpiresAt
   useEffect(() => {
-    if (!dailyExpiresAt) return
-    const deadline = dailyExpiresAt * 1000
-    const expire = () => {
-      if (session?.dailyExpiresAt !== dailyExpiresAt || Date.now() < deadline) return
+    if (!current) return
+    return watchIdle(current, (previous?: string, queued_ms?: number) =>
+      rpc<Idle | null>('circle_idle', previous ? { previous, queued_ms } : {}), () => {
+      if (session !== current) return
+      const id = current.idle.id
+      try { localStorage.setItem('circle-idle:' + id, 'false') } catch { /* Storage unavailable */ }
+      sessionBus?.postMessage(id)
+      // Revoke only this JWT's session. A later login may own the cookie.
+      void client?.rpc('circle_revoke_session').setHeader('Authorization', 'Bearer ' + current.accessToken).then(() => {})
       setSession(null)
-      setNotice('Your daily session expired. Sign in with today’s password.')
-    }
-    const timer = window.setTimeout(expire, Math.max(0, deadline - Date.now()))
-    document.addEventListener('visibilitychange', expire)
-    return () => {
-      clearTimeout(timer)
-      document.removeEventListener('visibilitychange', expire)
-    }
-  }, [dailyExpiresAt, setSession])
+      setBusy(false)
+      setNotice(current.dailyExpiresAt && Date.now() >= current.dailyExpiresAt * 1000
+        ? 'Your daily session expired. Sign in with today’s password.' : 'Session expired. Sign in again.')
+    })
+  }, [current, setSession])
 
   async function signIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -443,8 +481,11 @@ function App() {
     try {
       if (Date.now() >= (session.expiresAt - 15) * 1000) await refresh()
       if (session) await sessionRequest('logout', { accessToken: session.accessToken })
+      if (session) {
+        localStorage.setItem('circle-idle:' + session.idle.id, 'false')
+        sessionBus?.postMessage(session.idle.id)
+      }
       setSession(null)
-      sessionBus?.postMessage('logout')
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Sign-out could not be confirmed.')
     } finally {
@@ -460,7 +501,7 @@ function App() {
     {notice && <p className="session-notice" role="status">{notice}</p>}
     {current && access?.role && access.unlocked ? (
       accounts && access.role === 'administrator' ? <Accounts close={() => setAccounts(false)} checkAccess={checkAccess} />
-        : <Directory role={access.role} userId={current.userId} checkAccess={checkAccess} />
+        : <Directory key={current.idle.id} role={access.role} userId={current.userId} checkAccess={checkAccess} />
     ) : <main>
       {!current || (usernameMode && !access?.unlocked) ? <form id="gate" onSubmit={event => void signIn(event)}>
         <h1>Sign in to Circle</h1>

@@ -20,7 +20,7 @@ const people = [
   { id: 'g', name: 'Rowan Bell', group: '201', room: '201 / 202' },
   { id: 'h', name: 'Alder Brook', year: '2028', birthday: '04-01', birthYear: '2028' },
 ]
-const link = (a, b, level = 5, tags = []) => ({ a, b, level, tags })
+const link = (a, b, level = 5, tags = []) => ({ a, b, legacyLevel: level, tags: tags.includes('Conflict') ? tags : ['Friend', ...tags] })
 const links = [
   link('a', 'b', 5, ['Chess', 'Study']), link('b', 'a', 4, ['Travel']),
   link('a', 'c'), link('b', 'c'), link('d', 'e'), link('d', 'f'), link('e', 'f'),
@@ -79,8 +79,10 @@ test('boolean clauses honor AND before OR, scope negation and allow filters to b
   const chips = profile('female AND NOT Japanese OR class 201').chips
   assert.deepEqual(results(chips.find(chip => chip.label === 'NOT Japan').query), ['b', 'c', 'd', 'g'])
   assert.deepEqual(results(chips.find(chip => chip.label === 'OR Class 201').query), ['b', 'd'])
-  for (const query of ['female OR', 'AND male', 'male NOT', 'NOT female Thai', 'female AND AND male',
-    '(male OR female) AND Japanese', 'country:"Japan', 'female AND unknownword'])
+  assert.deepEqual(results('NOT female Thai'), [])
+  assert.deepEqual(results('(male OR female) AND Japanese'), ['a','c'])
+  for (const query of ['female OR', 'AND male', 'male NOT', 'female AND AND male',
+    'country:"Japan', 'female AND unknownword'])
     assert.ok(profile(query).message, query)
 })
 

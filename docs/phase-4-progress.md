@@ -159,3 +159,32 @@ Continue from `70fa50a77d2fb1e21874f3618fcab83848758946` on `feature/circle-phas
 | Code · `1a4cf7783ddc89f7576235dae318c4480e227309` | [Full workflow](https://github.com/Gerli128/Circle/actions/runs/53281833659) adds populated upgrade dependencies, row creation and delayed keyboard saves. Local build, 34 unit and 32 standalone Chromium tests passed with zero failures or skips. A build with fictional loopback settings also passed with Vite size warnings for the main and scene bundles (both over 500 kB minified). |
 
 The [PR checks](https://github.com/Gerli128/Circle/pull/7/checks) track the latest head including documentation. The PR description records the final commit and full run counts. The isolated workflow runs the existing 00600 upgrade through 01000 and 01100, exercises two independent Supabase stacks and includes the five-minute wall-clock test. Local browser and Actions counts overlap.
+
+## Task 4 · Chat commands, filtering and sorting
+
+Continues `35ed8c1cb2458ab85f24db4f16ad444867578dd9` on `feature/circle-phase-4`. [Command grammar, permissions, defaults and limits](phase-4-chat.md) · [Draft PR #7 and latest verification](https://github.com/Gerli128/Circle/pull/7) · [Branch checks](https://github.com/Gerli128/Circle/pull/7/checks)
+
+| Checkpoint | Commit and verification |
+| --- | --- |
+| Nested Boolean expressions and shared profile ordering | `afd656d0b9c79574633002f2ccfc6c11d90d7fe6` · 38 local unit checks · [Actions](https://github.com/Gerli128/Circle/actions/runs/53284489521) |
+| Cards integration, administrator previews, Help and stack assertions | `67c4929947272b533af56060c10544e31c9ea39f` · build, 38 local unit and 35 standalone Chromium checks · [Actions](https://github.com/Gerli128/Circle/actions/runs/53284699912) |
+| Field scoping, strict bulk previews and network recovery assertions | `cde64e4197a8292a3d2f1ddb96b131490aa781f6` · loopback-configured build, 40 local unit and 35 standalone Chromium checks passed. Vite reports the existing bundle-size warnings for the scene and main bundles. |
+
+The complete workflow runs 40 unit tests, one populated database upgrade, eight stack integration tests and 46 Chromium tests. The 35 local browser checks overlap with the full run. The PR description records the documentation head and the workflow result for that revision. The workflow uses two disposable loopback Supabase stacks and fictional accounts.
+
+### Acceptance checklist
+
+| Requirement | Implementation and evidence |
+| --- | --- |
+| Deterministic interpretation | Cards distinguishes commands, existing specialist questions and ordinary filters. Search builds field predicates and a Boolean tree, extracts an independent primary-first sort stack and renders the applied interpretation. No remote language service. |
+| Boolean logic | Parentheses, NOT, explicit and implicit AND, OR, country lists with shared entry years and ordinary class precedence are exercised by ID. Two former rejection assertions now check the newly supported valid expressions. Invalid operator and quote tests remain. |
+| Directory semantics | Existing snapshot keys distinguish class_name, school_year, academic_track and major. Tests cover Chinese and English names, ME versus me, country and gender aliases, room and birthday data, age and shared fields. |
+| Ordering | The sheet comparator runs on matching rows. Tests check flexible placement, punctuation, priorities, numeric shared fields, missing dates, stable ties and alphanumeric classes. The legacy room number request projects numeric room values into the shared comparator. |
+| Existing commands and Help | Add, update, notes, comparisons and relationship operations retain their form and transaction paths. Cards adds explicit view, search and edit forms. Help includes the grammar and collapses specialist queries. |
+| Delete and restore | Administrator authorization precedes target lookup. Exact names, student IDs, UUIDs and explicit deletion filters produce a review list. Multiple targets need a second confirmation. Both actions pass profileDisposition through the existing circle_apply transaction. |
+| Errors and access | Malformed filters, conflicts, unknown terms, unsupported fields, invalid sorting, ambiguous targets, permission denial and empty matches have separate feedback. Existing session-expiry and revision-conflict handling remains active. Phone requires administrator access. |
+| Mutation tests | Chromium covers cancellation, viewer denial, stale rejection, multi-row confirmation and the real chat Trash round trip in Cards and Network. Stack assertions cover inactive sessions, stale revisions, role checks, hidden dependencies and recovery. |
+| Regression coverage | The same workflow retains disjoint profile retries, overlapping conflicts, Realtime, five-minute inactivity, cross-tab sign-out, spreadsheet editing, custom fields, Trash and mobile layout tests. Chat browser fixtures use 390 and 1280 pixel widths. |
+| Scope and release | No Phase 4.4 migration, schema, RLS, account, deployment or environment change. No production access, merge or deployment. Phase 4.2 and 4.3 migration prerequisites still apply. The network design is unchanged. |
+
+For a separately approved rollback of Phase 4.4 alone, return to the preceding Phase 4.3 application bundle with its matching API and database. Restoring profiles remains available through Table → Trash.

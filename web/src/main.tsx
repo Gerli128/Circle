@@ -43,7 +43,7 @@ async function sessionRequest(action: string, input: Record<string, string> = {}
     if (!response.ok) throw new Error(result.error)
     if (action === 'logout') return null
     result.until = deadline(result.idle, started, result.dailyExpiresAt)
-    if (Date.now() >= result.until || localStorage.getItem('circle-idle:' + result.idle.id) === 'false') return null
+    if (!result.until || Date.now() >= result.until || localStorage.getItem('circle-idle:' + result.idle.id) === 'false') return null
     return result
   }
   return navigator.locks ? navigator.locks.request('circle-session', request) : request()
@@ -195,6 +195,7 @@ function Directory({ role, userId, checkAccess }: { role: Role; userId: string; 
   useEffect(() => {
     if (!client || !surface.current || !dialog.current) return
     const supabase = client
+    const sessionId = session?.idle.id
     let disposed = false
     let request: Promise<void> | undefined
     let reloadAgain = false
@@ -221,7 +222,10 @@ function Directory({ role, userId, checkAccess }: { role: Role; userId: string; 
       },
       async apply(revision: string, changes: { people: unknown[] }, photo: Blob | undefined, baseline: Snapshot['people']) {
         let committed: string
-        const loadSnapshot = () => rpc<Snapshot>('circle_snapshot')
+        const loadSnapshot = async () => {
+          if (disposed || session?.idle.id !== sessionId) throw new Error('Session ended.')
+          return rpc<Snapshot>('circle_snapshot')
+        }
         try {
           let image: string | undefined
           if (photo) {
@@ -234,7 +238,7 @@ function Directory({ role, userId, checkAccess }: { role: Role; userId: string; 
             })
           }
           const write = async (expected_revision: string) => {
-            if (disposed || session?.userId !== userId)
+            if (disposed || session?.idle.id !== sessionId || session?.userId !== userId)
               throw new Error('Your session is no longer valid. Copy your edits and sign in again.')
             if (!image) return rpc<string>('circle_apply', { expected_revision, changes })
             const response = await fetch('/api/rpc/circle_apply', {
@@ -328,6 +332,7 @@ function Directory({ role, userId, checkAccess }: { role: Role; userId: string; 
       window.removeEventListener('offline', offline)
       void supabase.removeChannel(channel)
       for (const value of photos.values()) if (value) URL.revokeObjectURL(value)
+      photos.clear()
       directory.dispose()
     }
   }, [role, userId, checkAccess, retry])
@@ -412,11 +417,11 @@ function App() {
 
   useEffect(() => {
     if (!current) return
-    return watchIdle(current, (previous: string, queued_ms: number) =>
-      rpc<Idle | null>('circle_idle', { previous, queued_ms }), () => {
+    return watchIdle(current, (previous?: string, queued_ms?: number) =>
+      rpc<Idle | null>('circle_idle', previous ? { previous, queued_ms } : {}), () => {
       if (session !== current) return
       const id = current.idle.id
-      localStorage.setItem('circle-idle:' + id, 'false')
+      try { localStorage.setItem('circle-idle:' + id, 'false') } catch { /* Storage unavailable */ }
       sessionBus?.postMessage(id)
       // Revoke only this JWT's session. A later login may own the cookie.
       void client?.rpc('circle_revoke_session').setHeader('Authorization', 'Bearer ' + current.accessToken).then(() => {})

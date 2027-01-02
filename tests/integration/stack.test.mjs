@@ -236,6 +236,14 @@ test('two simultaneous sessions synchronize adds, table/profile updates, notes, 
     const picture = await viewer.client.storage.from('circle-photos').download(photoKey)
     assert.ifError(picture.error)
     assert.deepEqual(Buffer.from(await picture.data.arrayBuffer()), photoBytes)
+    const unattended = createClient(url, key, options)
+    assert.ifError((await unattended.auth.signInWithPassword({ email: viewer.email, password })).error)
+    const { data: grant } = await unattended.rpc('circle_idle')
+    assert.ifError((await unattended.storage.from('circle-photos').download(photoKey)).error)
+    await db.query(`insert into circle_private.session_activity values
+      ($1,now()-interval '301 seconds',now()-interval '301 seconds')`, [grant.id])
+    assert.ok((await unattended.storage.from('circle-photos').download(photoKey)).error)
+    assert.ifError((await viewer.client.storage.from('circle-photos').download(photoKey)).error)
     assert.ok((await createClient(url, key, options).storage.from('circle-photos').download(photoKey)).error)
     assert.ok((await fetch(url+'/storage/v1/object/public/circle-photos/'+photoKey)).status >= 400)
 

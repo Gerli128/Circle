@@ -5,9 +5,11 @@ export function deadline(idle, started, daily) {
   return Math.min(started + Math.min(300000, idle.remaining), daily ? daily * 1000 : Infinity)
 }
 
+const inputTypes = ['pointerdown', 'click', 'keydown', 'input', 'wheel', 'touchstart', 'touchmove']
+
 export function meaningful(event) {
   return event.isTrusted && !event.repeat &&
-    ['pointerdown', 'click', 'keydown', 'input', 'wheel', 'touchstart', 'touchmove'].includes(event.type)
+    inputTypes.includes(event.type)
 }
 
 export function watchIdle(initial, report, expire) {
@@ -19,14 +21,22 @@ export function watchIdle(initial, report, expire) {
   let timer, trailing, pending, sending = false, nextSend = 0
   const controller = new AbortController()
   const options = { signal: controller.signal, capture: true }
+  function sharedState() {
+    try {
+      return JSON.parse(localStorage.getItem(key) || 'null')
+    } catch {
+      return false
+    }
+  }
   function sync() {
-    const shared = JSON.parse(localStorage.getItem(key) || 'null')
-    if (shared === false) until = 0
+    if (stopped) return false
+    const shared = sharedState()
+    if (shared === false || until === 0) until = 0
     else if (shared && Date.parse(shared.version) > Date.parse(version)) {
       version = shared.version
       until = Math.min(shared.until, initial.dailyExpiresAt * 1000 || Infinity)
     }
-    if (Date.now() >= until) {
+    if (!Number.isFinite(until) || Date.now() >= until) {
       stopped = true
       expire()
       return false
@@ -55,7 +65,7 @@ export function watchIdle(initial, report, expire) {
       } else if (Date.parse(idle.version) > Date.parse(version)) {
         version = idle.version
         until = Math.min(deadline(idle, now, initial.dailyExpiresAt), at + 300000)
-        const shared = JSON.parse(localStorage.getItem(key) || 'null')
+        const shared = sharedState()
         if (shared !== false && (!shared || Date.parse(shared.version) < Date.parse(version)))
           localStorage.setItem(key, JSON.stringify({ version, until }))
       }
@@ -73,18 +83,32 @@ export function watchIdle(initial, report, expire) {
       event.stopImmediatePropagation()
       return
     }
-    if (!document.hidden && meaningful(event)) {
+    if (!document.hidden && !document.documentElement.classList.contains('concealed') && meaningful(event)) {
       pending = Date.now()
       void send()
     }
   }
+  let generation = 0
   function cover() {
+    generation++
     document.documentElement.classList.add('concealed')
   }
-  function resume() {
-    if (!document.hidden && sync()) document.documentElement.classList.remove('concealed')
+  async function resume() {
+    if (document.hidden || !sync() || !document.documentElement.classList.contains('concealed')) return
+    const attempt = ++generation
+    const started = Date.now()
+    // A suspended tab may have missed a revocation. Read without reporting input.
+    const idle = await report().catch(() => null)
+    if (stopped || generation !== attempt || document.hidden) return
+    if (!idle || idle.id !== id) until = 0
+    else if (Date.parse(idle.version) >= Date.parse(version)) {
+      const limit = deadline(idle, started, initial.dailyExpiresAt)
+      until = idle.version === version ? Math.min(until, limit) : limit
+      version = idle.version
+    }
+    if (sync()) document.documentElement.classList.remove('concealed')
   }
-  for (const type of ['pointerdown','click','keydown','input','wheel','touchstart','touchmove'])
+  for (const type of inputTypes)
     window.addEventListener(type, input, { ...options, passive: false })
   window.addEventListener('storage', sync, options)
   window.addEventListener('pagehide', cover, options)

@@ -765,7 +765,12 @@ test('five real minutes of polling and passive movement expire the browser and J
   page.on('request', request => {
     if (request.url().endsWith('/api/session') && request.postDataJSON()?.action === 'login') started = Date.now()
   })
-  const token = await login(page, editor.email)
+  await login(page, editor.email)
+  let rotation
+  page.on('response', response => {
+    if (response.url().endsWith('/api/session') && response.request().postDataJSON()?.action === 'refresh' && response.ok())
+      rotation = response.json()
+  })
   const cards = page.getByRole('button', { name: 'Cards', exact: true })
   for (let i = 1; i <= 5; i++) {
     await page.waitForTimeout(started + i * 59000 - Date.now())
@@ -779,6 +784,11 @@ test('five real minutes of polling and passive movement expire the browser and J
   expect(elapsed).toBeLessThan(306000)
   await expect(cards).toHaveCount(0)
   await page.waitForTimeout(1500)
+  // The local Auth JWT also expires at five minutes. Challenge RLS with
+  // the still-valid automatically refreshed JWT, not the original token.
+  expect(rotation).toBeTruthy()
+  const { accessToken: token, expiresAt } = await rotation
+  expect(expiresAt * 1000).toBeGreaterThan(Date.now())
   const denied = await page.request.post(process.env.VITE_SUPABASE_URL + '/rest/v1/rpc/circle_snapshot', {
     headers: { apikey: process.env.VITE_SUPABASE_PUBLISHABLE_KEY, Authorization: 'Bearer ' + token }, data: {},
   })

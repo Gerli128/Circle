@@ -51,4 +51,21 @@ The parser recognizes a bounded grammar. Use explicit field labels to distinguis
 
 Use name, Chinese name, student ID, nicknames, country, gender, domestic, school year, class, room, birthday, birth year, major, track or administrator-only phone. An ID on an update identifies the target. Use the editor to change IDs, clear fields, set shared fields or upload photos. `#add nickname: value` appends and `#nicknames: value, value` replaces. Plain add and update also work.
 
-Use one note action per update. Append with `#note: text`, replace with `#replace note: ID text` or remove with `#delete note: ID`. Only authors with edit access and administrators can modify existing notes. For an existing profile, use `#relationship: target #closeness: 4` with optional `#tags: value, value` and `#description: text`. Closeness ranges from 1 to 5. Existing relationship ownership checks apply.
+Use one note action per update. Append with `#note: text`, replace with `#replace note: ID text` or remove with `#delete note: ID`. Only authors with edit access and administrators can modify existing notes.
+
+## Recorded connections
+
+Use a unique student ID for each existing profile. Exact names and nicknames also work. Resolve ambiguous matches before reviewing the change. Each command requires confirmation by an editor or administrator.
+
+| Example | Effect after confirmation |
+| --- | --- |
+| `/update 001 #relationship: 002 #labels: Friend` | Create one connection or add Friend to it. |
+| `/update 002 #relationship: 001 #labels: Roommate, Conflict` | Add both labels to the same pair in reverse order. |
+| `/update 001 #relationship: 002 #remove labels: Roommate` | Keep Friend, Conflict and the current notes. |
+| `/update 001 #relationship: 002 #description: Former roommates` | Replace only the connection notes. |
+
+Choose Friend, Acquaintance, Roommate, Partner, Ex-partner, Family or Conflict. Labels ignore case. The alias `#tags` accepts the same list. Duplicate labels, unknown types, missing removals and `#closeness` are rejected. Add and remove in separate commands or replace the selection in Network. A profile `#note` stays separate from connection notes.
+
+In Network choose Full network → Inspect visible connections, then select the pair. Edit labels, clear notes or use Remove and confirm. Only an administrator or the original author with editing access can remove a whole connection. A connection needs at least one label when saved. Classify a legacy record only when its meaning is known. If a save conflicts, keep a copy of the draft, close it to load the latest version and review the pair again.
+
+The type filter matches **any** checked label (OR). Reset filters clears it. Find a person and People include profiles without recorded links. Group overview uses explicit Friend records. Roommate and classmate questions still compare profile fields, independently of the recorded Roommate label. For recorded roommates, focus the person and filter by Roommate. Close, very close and casual friend questions require an explicit Friend label and the corresponding historical score. No search creates a link.

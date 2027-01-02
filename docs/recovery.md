@@ -75,3 +75,9 @@ npm run backup -- restore /private/path/circle-archive.tar.age
 5. Confirm member roles and sample profile, note, relationship, and photo records with an individually approved account. Check login, audit counts, and a Realtime edit from two sessions. Switch the private application configuration only after recovery is verified and approved.
 
 The restore verifies photo bytes after upload and loads the database in one PostgreSQL transaction with foreign keys active. Failed database loads roll back and trigger cleanup of newly uploaded photos. A failed or interrupted cleanup can leave private unreferenced objects. Inspect the isolated target before retrying. Retain the encrypted source archive and the existing application until cutover is approved.
+
+## Phase 4.5 archive compatibility
+
+Use the backup program matching the source schema. For example, the Phase 4.4 version at `7bfe88d89ab6c68d74924bb4519be679b2dc1b1f` writes v3 for 01100. This branch requires 01200 to create a v4 dump. The relationship table includes the new label array plus the old enum, free tags, score, author, endpoints and notes. The private archive and SQLite originals remain separate. Archived profiles and their referenced photos remain in scope.
+
+Restore v4 only to an empty 01200 target. This version can also read v2/v3 data dumps into that schema. It derives the label array inside the restore transaction before audit triggers resume. V4 preserves the current selection exactly, including removed labels whose old tags are still present. For v1 restore with Phase 3 first. Rehearse the exact source and target versions before relying on a backup. See the [release gates](phase-4-release.md).

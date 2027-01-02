@@ -188,3 +188,52 @@ The complete workflow runs 40 unit tests, one populated database upgrade, eight 
 | Scope and release | No Phase 4.4 migration, schema, RLS, account, deployment or environment change. No production access, merge or deployment. Phase 4.2 and 4.3 migration prerequisites still apply. The network design is unchanged. |
 
 For a separately approved rollback of Phase 4.4 alone, return to the preceding Phase 4.3 application bundle with its matching API and database. Restoring profiles remains available through Table → Trash.
+
+## Task 5 · Recorded relationship network and release audit
+
+**Production release blocked.** The [release and recovery runbook](phase-4-release.md) requires a verified independent encrypted backup, isolated restore, live schema comparison and explicit approval. Production was excluded from development. [Command examples](phase-4-chat.md#recorded-connections) · [Migration](../supabase/migrations/20261120001200_circle_relationships.sql) · [Draft PR and latest checks](https://github.com/Gerli128/Circle/pull/7/checks)
+
+| Checkpoint | Evidence |
+| --- | --- |
+| Starting point | `7bfe88d89ab6c68d74924bb4519be679b2dc1b1f` · [previous CI](https://github.com/Gerli128/Circle/actions/runs/53285167308) |
+| Database and v4 backup | `08fbfa9298f7c24b339284f9da0b99fcdc706059` · local SQL fixture and 40 unit checks. Included in the next push. |
+| Graph, editor, chat and Help | `9652a1bc5abf1113d5772d871d042f15633a531f` · [workflow](https://github.com/Gerli128/Circle/actions/runs/53305623075) |
+| Upgrade, concurrency, backup and browser regressions | `0372d5a8703005302c1e6f2cc0a7ca75894145f8` · [expanded workflow](https://github.com/Gerli128/Circle/actions/runs/53305800583) |
+
+### Data semantics and migration
+
+One stable relationship UUID identifies the sorted pair of distinct profile UUIDs. The existing check and unique constraint enforce ordering and uniqueness. Reversing the input order leaves the pair unchanged. Editing cannot move a connection to different people. A single notes field applies to the whole pair. The author identifies who entered it. No directional endpoint role exists in the current schema. Any directional observations remain in descriptions, free tags or archived source data.
+
+01200 adds a validated array of distinct labels. The conversion reads the original tags in order and then the old enum, ignoring case and surrounding spaces. The first occurrence wins. Friend/Friends, Acquaintance/Acquaintances and Roommate/Roommates map to their singular forms. Dating maps to Partner. Partner, Ex-partner, Family and Conflict retain their meaning. Scores alone never imply a label. Conflict can represent tension, rivalry or hostility. Use optional notes for detail.
+
+Unmatched tags, the old enum and score stay in their original columns, visible as legacy context. The migration preserves notes, authors, creation times and soft-deleted dependencies. Audit and timestamp triggers run on the backfill. A pair with no recognized label appears as Unclassified in Full network with filters reset. Review it manually before saving a classification. This display state is unavailable as a new label. The private 00400 archive and raw SQLite sources retain earlier consolidated or profile-derived rows. No historical archive is automatically replayed. The SQLite importer keeps the prior exclusion of Roommates and Classmates from active import candidates. Review those source records separately. No production records were inspected.
+
+### Acceptance checklist
+
+| Requirement | Implementation and verification |
+| --- | --- |
+| Authentication and revocation | Daily and individual credentials, failed login, refresh rotation, Shanghai deadline, stale JWT denial, independent devices, role and roster changes use the existing server predicates. Stack tests exercise direct database, API and Storage access. |
+| Five-minute boundary | Activity remains per session. Browser tests cover trusted input, passive polling, multiple tabs, hidden and frozen documents, delayed responses, expired keyboard drafts and the five-minute wall-clock case in CI. |
+| Profiles and concurrent writes | Create, edit, notes, private phones, photos, groups, compare, search, Realtime, disjoint retries and true conflicts remain covered. Relationship mutations retain the global revision lock. Simultaneous edits have one winner. A stale relationship draft remains visible for review and requires reopening against the latest snapshot. |
+| Table and Trash | Layout and order persistence, keyboard movement, clipboard, batch validation, bulk fill, sorting, custom values, UUID targeting, role restrictions and related-record recovery remain covered. Both endpoints must be active for an edge to appear. |
+| Chat | Tests cover AND/OR/NOT, parentheses, cohort precedence, nationality and major aliases, ME versus me, shared sort rules, explanations, errors, ambiguity, confirmations and administrator delete/restore. Explicit updates add or remove labels and edit notes. Ordinary searches cannot write. |
+| Pair editing | All seven labels, duplicate rejection, reversed endpoints, individual removal, optional notes, confirmed whole-pair deletion and stale revisions have checks. Editors can edit connections. Only administrators and editing authors can remove an entire pair. Viewers can inspect. |
+| Graph | One edge per recorded pair. Type filters use OR within the selected view. Full network includes isolates. Find a person and People search the directory independently of visible links. The shared Inspect visible connections list selects pairs in either mode. Line weight is uniform. Colors indicate the first label or a group crossing. Counts carry no strength meaning. |
+| Search and groups | Only explicit Friend labels feed friendship suggestions. Shared attributes never add graph edges. Room and class lookups remain profile comparisons. Legacy scores support historical close/casual queries only. |
+| Browser | Chromium covers desktop, narrow and touch viewports, 2D, WebGL2, navigation, graph updates, zoom, pan, selection, fallback and disposal. Firefox covers standalone authentication, Cards, Table, 2D and fallback. |
+| Migration and recovery | Populated 00600 upgrade through 01200, mixed tags, enum-only and unknown high-score records, archived profiles, SQLite originals, v4 encrypted restore and photo verification use disposable fixtures. Historical v2/v3 archive conversion needs a separate real-version rehearsal. |
+| Hosted Preview | Blocked. GitHub reported automatic Vercel builds on the feature branch. Protection and database scopes were unavailable for verification. No hosted Preview was opened or tested. A feature-branch-only rule requests suppression of subsequent automatic builds. |
+| Release | Blocked. No live ledger verification, production backup, restore rehearsal, account or environment change, production migration, merge or production deployment was performed. |
+
+### Verification record
+
+Browser and branch safeguards checkpoint . The [draft PR](https://github.com/Gerli128/Circle/pull/7) records the final documentation SHA, Actions link and complete stack totals. Standalone tests overlap the workflow and should be counted separately.
+
+| Local suite | Passed | Failed | Excluded |
+| --- | ---: | ---: | ---: |
+| TypeScript and Vite with fictional loopback settings | 1 | 0 | 0 |
+| Unit | 41 | 0 | 0 |
+| Chromium standalone | 37 | 0 | 0 |
+| Firefox standalone | 35 | 0 | 2 |
+
+The configured build warns about main and scene bundles above 500 kB. The first Chromium run loaded an old stale-write fixture. The updated fixture checks revision and labels and the rerun passed. Firefox creates its own synthetic clipboard data object. Two initial paste checks failed before switching the tests to populate the event's own transfer object. The same assertions passed in both engines. Firefox lacked WebGL2, so the two WebGL interaction checks ran in Chromium only. Stack-backed browser tests run in Chromium in Actions. No WebKit or physical device run.

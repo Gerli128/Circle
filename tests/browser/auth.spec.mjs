@@ -47,7 +47,7 @@ test('an open directory returns to sign-in at the daily deadline while offline',
   const deadline = +now / 1000 + 10
   await page.clock.install({ time: now })
   await page.route('**/api/session', route => route.fulfill({
-    json: { accessToken: 'fictional-token', userId: 'fictional-user', expiresAt: deadline, dailyExpiresAt: deadline },
+    json: { idle: { id: 'fixture', version: now.toISOString(), remaining: 300000 }, accessToken: 'fictional-token', userId: 'fictional-user', expiresAt: deadline, dailyExpiresAt: deadline },
   }))
   await page.route('**/rest/v1/rpc/circle_access', route => route.fulfill({
     json: { role: 'editor', unlocked: true },

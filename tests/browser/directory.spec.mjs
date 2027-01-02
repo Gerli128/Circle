@@ -755,3 +755,35 @@ test('daily-login profile saves retry unrelated changes and preserve real confli
     }
   })
 })
+
+test('five real minutes of polling and passive movement expire the browser and JWT', async ({ page }) => {
+  test.setTimeout(350000)
+  for (const raw of [process.env.CIRCLE_ORIGIN, process.env.VITE_SUPABASE_URL])
+    expect(['127.0.0.1', 'localhost', '[::1]']).toContain(new URL(raw).hostname)
+  const editor = await createAccount(adminClient(), 'editor')
+  let started
+  page.on('request', request => {
+    if (request.url().endsWith('/api/session') && request.postDataJSON()?.action === 'login') started = Date.now()
+  })
+  const token = await login(page, editor.email)
+  const cards = page.getByRole('button', { name: 'Cards', exact: true })
+  for (let i = 1; i <= 5; i++) {
+    await page.waitForTimeout(started + i * 59000 - Date.now())
+    await page.mouse.move(50 + i, 40)
+    await expect(cards).toBeVisible()
+  }
+  await expect(page.getByLabel('Email')).toBeVisible({ timeout: 12000 })
+  const elapsed = Date.now() - started
+  console.log('Real idle logout observed after %d ms from login request', elapsed)
+  expect(elapsed).toBeGreaterThanOrEqual(299000)
+  expect(elapsed).toBeLessThan(306000)
+  await expect(cards).toHaveCount(0)
+  await page.waitForTimeout(1500)
+  const denied = await page.request.post(process.env.VITE_SUPABASE_URL + '/rest/v1/rpc/circle_snapshot', {
+    headers: { apikey: process.env.VITE_SUPABASE_PUBLISHABLE_KEY, Authorization: 'Bearer ' + token }, data: {},
+  })
+  expect(denied.status()).toBe(403)
+  await page.reload()
+  await expect(page.getByLabel('Email')).toBeVisible()
+  await login(page, editor.email)
+})

@@ -3,9 +3,11 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { mountDirectory } from './directory.mjs'
 import { saveDirectoryChanges } from './directory-save.mjs'
+import { deadline, watchIdle } from './inactivity.mjs'
 import './circle.css'
 
-type Session = { accessToken: string; expiresAt: number; userId: string; dailyExpiresAt?: number }
+type Idle = { id: string; version: string; remaining: number }
+type Session = { idle: Idle; until: number; accessToken: string; expiresAt: number; userId: string; dailyExpiresAt?: number }
 type Role = 'administrator' | 'editor' | 'viewer'
 type Access = { role: Role | null; unlocked: boolean }
 type Account = { user_id: string; email: string; role: Role | null; status: 'active' | 'disabled' | null }
@@ -23,12 +25,14 @@ const publishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY
 const usernameMode = import.meta.env.VITE_CIRCLE_DAILY_LOGIN === 'true'
 let session: Session | null = null
 const client = url && publishableKey ? createClient(url, publishableKey, {
+  global: { fetch: (input, init) => fetch(input, { ...init, cache: "no-store" }) },
   accessToken: async () => session?.accessToken ?? null,
 }) : null
 const sessionBus = typeof BroadcastChannel === 'function' ? new BroadcastChannel('circle-session') : null
 
 async function sessionRequest(action: string, input: Record<string, string> = {}): Promise<Session | null> {
   const request = async () => {
+    const started = Date.now()
     const response = await fetch('/api/session', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -37,7 +41,10 @@ async function sessionRequest(action: string, input: Record<string, string> = {}
     if (response.status === 401 && action === 'refresh') return null
     const result = await response.json()
     if (!response.ok) throw new Error(result.error)
-    return action === 'logout' ? null : result
+    if (action === 'logout') return null
+    result.until = deadline(result.idle, started, result.dailyExpiresAt)
+    if (Date.now() >= result.until || localStorage.getItem('circle-idle:' + result.idle.id) === 'false') return null
+    return result
   }
   return navigator.locks ? navigator.locks.request('circle-session', request) : request()
 }
@@ -259,7 +266,8 @@ function Directory({ role, userId, checkAccess }: { role: Role; userId: string; 
       },
     })
 
-    function reload() {
+    function reload(): Promise<void> {
+      if (disposed) return Promise.resolve()
       if (request) {
         reloadAgain = true
         return request
@@ -355,19 +363,26 @@ function App() {
 
   const checkAccess = useCallback(async () => {
     if (!session) return false
-    const userId = session.userId
+    const active = session.idle.id
     try {
       const next = await rpc<Access>('circle_access')
-      if (session?.userId !== userId) return false
+      if (session?.idle.id !== active) return false
+      if (usernameMode && !next.unlocked) {
+        setSession(null)
+        return false
+      }
       setAccess(next)
       return next.unlocked
     } catch {
       return false
     }
-  }, [])
+  }, [setSession])
 
   const refresh = useCallback(async () => {
+    const before = session
     const next = await sessionRequest('refresh')
+    if (session !== before) return
+    if (before && next && before.idle.id !== next.idle.id) return setSession(null)
     setSession(next)
     if (next) await checkAccess()
   }, [checkAccess, setSession])
@@ -379,7 +394,9 @@ function App() {
       return
     }
     void refresh().catch(error => setNotice(error.message)).finally(() => setBusy(false))
-    const signOutOtherTab = () => { setSession(null); setNotice('Signed out.') }
+    const signOutOtherTab = (event: MessageEvent) => {
+      if (session && event.data === session.idle.id) { setSession(null); setNotice('Signed out.') }
+    }
     sessionBus?.addEventListener('message', signOutOtherTab)
     return () => sessionBus?.removeEventListener('message', signOutOtherTab)
   }, [refresh, setSession])
@@ -393,22 +410,22 @@ function App() {
     return () => clearInterval(timer)
   }, [current, refresh])
 
-  const dailyExpiresAt = current?.dailyExpiresAt
   useEffect(() => {
-    if (!dailyExpiresAt) return
-    const deadline = dailyExpiresAt * 1000
-    const expire = () => {
-      if (session?.dailyExpiresAt !== dailyExpiresAt || Date.now() < deadline) return
+    if (!current) return
+    return watchIdle(current, (previous: string, queued_ms: number) =>
+      rpc<Idle | null>('circle_idle', { previous, queued_ms }), () => {
+      if (session !== current) return
+      const id = current.idle.id
+      localStorage.setItem('circle-idle:' + id, 'false')
+      sessionBus?.postMessage(id)
+      // Revoke only this JWT's session. A later login may own the cookie.
+      void client?.rpc('circle_revoke_session').setHeader('Authorization', 'Bearer ' + current.accessToken).then(() => {})
       setSession(null)
-      setNotice('Your daily session expired. Sign in with today’s password.')
-    }
-    const timer = window.setTimeout(expire, Math.max(0, deadline - Date.now()))
-    document.addEventListener('visibilitychange', expire)
-    return () => {
-      clearTimeout(timer)
-      document.removeEventListener('visibilitychange', expire)
-    }
-  }, [dailyExpiresAt, setSession])
+      setBusy(false)
+      setNotice(current.dailyExpiresAt && Date.now() >= current.dailyExpiresAt * 1000
+        ? 'Your daily session expired. Sign in with today’s password.' : 'Session expired. Sign in again.')
+    })
+  }, [current, setSession])
 
   async function signIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -459,8 +476,11 @@ function App() {
     try {
       if (Date.now() >= (session.expiresAt - 15) * 1000) await refresh()
       if (session) await sessionRequest('logout', { accessToken: session.accessToken })
+      if (session) {
+        localStorage.setItem('circle-idle:' + session.idle.id, 'false')
+        sessionBus?.postMessage(session.idle.id)
+      }
       setSession(null)
-      sessionBus?.postMessage('logout')
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Sign-out could not be confirmed.')
     } finally {
@@ -476,7 +496,7 @@ function App() {
     {notice && <p className="session-notice" role="status">{notice}</p>}
     {current && access?.role && access.unlocked ? (
       accounts && access.role === 'administrator' ? <Accounts close={() => setAccounts(false)} checkAccess={checkAccess} />
-        : <Directory role={access.role} userId={current.userId} checkAccess={checkAccess} />
+        : <Directory key={current.idle.id} role={access.role} userId={current.userId} checkAccess={checkAccess} />
     ) : <main>
       {!current || (usernameMode && !access?.unlocked) ? <form id="gate" onSubmit={event => void signIn(event)}>
         <h1>Sign in to Circle</h1>

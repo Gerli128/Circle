@@ -1101,3 +1101,5 @@ dialog .fields {
 .search-chips span { margin-inline-start: .25rem; }
 .search-table th, .search-table td { text-align: start; }
 .search-table tbody th { white-space: normal; }
+
+html.concealed #root, html.concealed dialog { display: none !important; }

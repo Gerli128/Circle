@@ -218,15 +218,12 @@ test('table filters, batch validation, cancellation and rejected save', async ({
   await page.getByText('＋ Row').click()
   const cell = page.getByLabel('Student ID row 4')
   await cell.evaluate((el) => {
-    const clipboardData = new DataTransfer()
-    clipboardData.setData('text/plain', '001\tJapan\r\n002\tBrazil\r\n')
-    el.dispatchEvent(
-      new ClipboardEvent('paste', {
-        clipboardData,
-        bubbles: true,
-        cancelable: true,
-      }),
-    )
+    // Firefox creates a separate DataTransfer for synthetic clipboard events.
+    const event = new ClipboardEvent('paste', {
+      clipboardData: new DataTransfer(), bubbles: true, cancelable: true,
+    })
+    event.clipboardData.setData('text/plain', '001\tJapan\r\n002\tBrazil\r\n')
+    el.dispatchEvent(event)
   })
   await page.getByText('Save changes').click()
   await expect(page.locator('#rowErrors')).toContainText('Row 4')
@@ -417,15 +414,12 @@ test('one draft spans pages, keyboard boundaries and hidden duplicate IDs', asyn
   await expect(page.locator('tbody tr')).toHaveCount(50)
   const last = page.getByLabel('Student ID row 50', { exact: true })
   await last.evaluate((el) => {
-    const clipboardData = new DataTransfer()
-    clipboardData.setData('text/plain', '0900\tJapan\n0102\tChile')
-    el.dispatchEvent(
-      new ClipboardEvent('paste', {
-        clipboardData,
-        bubbles: true,
-        cancelable: true,
-      }),
-    )
+    // Firefox creates a separate DataTransfer for synthetic clipboard events.
+    const event = new ClipboardEvent('paste', {
+      clipboardData: new DataTransfer(), bubbles: true, cancelable: true,
+    })
+    event.clipboardData.setData('text/plain', '0900\tJapan\n0102\tChile')
+    el.dispatchEvent(event)
   })
   await last.press('Enter')
   const next = page.getByLabel('Student ID row 51', { exact: true })
@@ -477,9 +471,11 @@ test('cell selection, caret, escape, copy, navigation and rejected keyboard save
   await expect(country).toHaveValue('Japan')
   expect(
     await country.evaluate((el) => {
-      const clipboardData = new DataTransfer()
-      el.dispatchEvent(new ClipboardEvent('copy', { clipboardData, bubbles: true, cancelable: true }))
-      return clipboardData.getData('text/plain')
+      const event = new ClipboardEvent('copy', {
+        clipboardData: new DataTransfer(), bubbles: true, cancelable: true,
+      })
+      el.dispatchEvent(event)
+      return event.clipboardData.getData('text/plain')
     }),
   ).toBe('Japan')
   await country.press('Shift+Tab')

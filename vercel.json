@@ -1,4 +1,9 @@
 {
+  "git": {
+    "deploymentEnabled": {
+      "feature/circle-phase-4": false
+    }
+  },
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "headers": [

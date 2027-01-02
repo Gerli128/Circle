@@ -79,8 +79,10 @@ test('boolean clauses honor AND before OR, scope negation and allow filters to b
   const chips = profile('female AND NOT Japanese OR class 201').chips
   assert.deepEqual(results(chips.find(chip => chip.label === 'NOT Japan').query), ['b', 'c', 'd', 'g'])
   assert.deepEqual(results(chips.find(chip => chip.label === 'OR Class 201').query), ['b', 'd'])
-  for (const query of ['female OR', 'AND male', 'male NOT', 'NOT female Thai', 'female AND AND male',
-    '(male OR female) AND Japanese', 'country:"Japan', 'female AND unknownword'])
+  assert.deepEqual(results('NOT female Thai'), [])
+  assert.deepEqual(results('(male OR female) AND Japanese'), ['a','c'])
+  for (const query of ['female OR', 'AND male', 'male NOT', 'female AND AND male',
+    'country:"Japan', 'female AND unknownword'])
     assert.ok(profile(query).message, query)
 })
 

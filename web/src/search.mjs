@@ -2,7 +2,8 @@ import { displayName } from './directory-data.mjs'
 import { derivedConnections, isFriendship, mutualConnections, neighbors, normalize, suggestGroups } from './social.mjs'
 import { exactPeople } from './validation.mjs'
 
-import { birthDate, day, nextBirthday, shanghaiDay } from './search-dates.mjs'
+import { sortedSearch } from './search-sort.mjs'
+import { day, nextBirthday, shanghaiDay } from './search-dates.mjs'
 import { ageRows, findBirthdays, sortBirthdays } from './search-calendar.mjs'
 import { countryName, profileSearch } from './search-profiles.mjs'
 import { roomKey, roomNumber } from './search-rooms.mjs'
@@ -13,7 +14,7 @@ export { filterProfileWords, takeFloorCriteria } from './search-profiles.mjs'
 export { floorFromRoom } from './search-rooms.mjs'
 export { isCohortComparison } from './search-statistics.mjs'
 
-const numeric = new Intl.Collator('en', { numeric: true })
+
 const clean = value => value.trim().replace(/^[“"]|[”"]$/g, '')
 
 function splitPeople(query) {
@@ -28,7 +29,7 @@ function splitPeople(query) {
   return [...names, clean(query.slice(offset))].filter(Boolean)
 }
 
-export function structuredSearch(raw, { people, links = [], groups = [], filter, now = new Date() }) {
+export function structuredSearch(raw, { people, links = [], groups = [], administrator = false, custom = [], filter, now = new Date() }) {
   const text = raw.trim().replace(/[“”]/g, '"')
   const query = text.replace(/[?？!]+$/, '').replace(/(?:\s+please|(?<![A-Z]\.[A-Z])\.)$/i, '')
     .replace(/^(?:(?:please|can you|could you)\s+)+/i, '')
@@ -71,7 +72,7 @@ export function structuredSearch(raw, { people, links = [], groups = [], filter,
   function scope(criteria, replacement = '') {
     const text = criteria?.trim() ?? ''
     if (!text || /^(?:(?:all|the)\s+)?(?:people|students|profiles|everyone|all)$/i.test(text)) return { people }
-    const parsed = profileSearch(text, people, today)
+    const parsed = profileSearch(text, people, today, { administrator, custom })
     if (parsed.message || !parsed.terms.length) {
       const fallback = filter?.(text)
       if (Array.isArray(fallback)) return { people: fallback }
@@ -182,28 +183,13 @@ export function structuredSearch(raw, { people, links = [], groups = [], filter,
     return { message: connections.length + ' recorded ' + (connections.length === 1 ? 'connection' : 'connections') +
       ' between ' + a.name + ' and ' + b.name, connections }
   }
-  if ((match = /^(?:sort|order)\s+(?:(.+?)\s+)?by\s+(student id|age|name|room(?: number)?|upcoming birthdays?)(?:\s+(ascending|descending|asc|desc|oldest first|youngest first))?$/i.exec(query))) {
-    const key = match[2].toLowerCase()
-    const direction = /^(desc|oldest)/i.test(match[3] ?? '') ? -1 : 1
+  if ((match = /^(?:sort|order)\s+(?:(.+?)\s+)?by\s+upcoming birthdays?(?:\s+(ascending|descending|asc|desc))?$/i.exec(query))) {
     const resolved = scope(match[1], 'profiles')
     if (resolved.message) return resolved
-    if (key.startsWith('upcoming birthday'))
-      return { ...sortBirthdays(resolved.people, today, direction < 0), chips: resolved.chips }
-    const value = person => {
-      if (key === 'age') {
-        const date = birthDate(person)
-        return date && date <= today ? date : null
-      }
-      if (key === 'student id') return person.sid
-      return key.startsWith('room') ? roomNumber(person.room) : person.name
-    }
-    const sorted = [...resolved.people].sort((a, b) => {
-      const x = value(a), y = value(b)
-      if (!x || !y) return Number(Boolean(y)) - Number(Boolean(x))
-      return direction * (key === 'age' ? y - x : numeric.compare(x, y))
-    })
-    return { message: sorted.length + ' profiles ordered by ' + key, people: sorted, chips: resolved.chips }
+    return { ...sortBirthdays(resolved.people, today, /^desc/i.test(match[2])), chips: resolved.chips }
   }
+  const sorted = sortedSearch(query,people,today,{administrator,custom})
+  if (sorted) return sorted
   if ((match = /^(?:how many|count)\s+(?:people|students|profiles|residents)(?:\s+(?:(?:are there|are|live)\s+)?(from|in|on)\s+(.+))?$/i.exec(query))) {
     const from = match[1]?.toLowerCase() === 'from'
     const country = from && !/^\d{4}$/.test(match[2])

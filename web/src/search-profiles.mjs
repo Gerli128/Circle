@@ -1,10 +1,12 @@
+import { expression, evaluate, describe } from './boolean.mjs'
+import { validField } from './sheet.mjs'
 import { labels, normalize } from './social.mjs'
 import { exactPeople } from './validation.mjs'
 import { birthdayDate, months as calendarMonths, recordedAge, shanghaiDay } from './search-dates.mjs'
 import { floorFromRoom, roomKey, roomNumber } from './search-rooms.mjs'
 
 export const countries = {
-  japanese: 'Japan', thai: 'Thailand', chinese: 'China', korean: 'Korea', american: 'United States',
+  indo: 'Indonesia', 印尼: 'Indonesia', 印度尼西亚: 'Indonesia', 泰国: 'Thailand', japanese: 'Japan', thai: 'Thailand', chinese: 'China', korean: 'Korea', american: 'United States',
   canadian: 'Canada', british: 'United Kingdom', brazilian: 'Brazil', singaporean: 'Singapore',
   indian: 'India', vietnamese: 'Vietnam', indonesian: 'Indonesia', malaysian: 'Malaysia',
   filipino: 'Philippines', australian: 'Australia', french: 'France', german: 'Germany',
@@ -52,7 +54,7 @@ const majorGroups = [
     '电子工程',
     '电机工程',
   ],
-  ['me', 'mech eng', 'mechanical eng', 'mechanical engineering', '机械工程'],
+  ['me', 'mech', 'mech eng', 'mechanical eng', 'mechanical engineering', '机械工程'],
   ['ce', 'civil eng', 'civil engineering', '土木工程'],
   [
     'cs',
@@ -95,6 +97,8 @@ function monthIndex(t) {
 }
 
 const aliases = {
+  "birth year":"birthYear", "entry cohort":"year", cohort:"year", "academic track":"track", domestic:"domestic", phone:"phone", nicknames:"nicknames",
+  国籍:"country", 性别:"gender", 班级:"group", 入学年份:"year", 专业:"major", 方向:"track", 中文名:"cn", 英文名:"name", 昵称:"nicknames", 生日:"birthday", 出生年份:"birthYear",
   "student id": "sid", "school year": "year", room: "room", birthday: "birthday", year: "year",
   id: "sid", class: "group", country: "country", major: "major", track: "track", name: "name",
   gender: "gender", nickname: "nicknames", alias: "nicknames",
@@ -257,9 +261,9 @@ const missing = new RegExp('\\b(?:without|(?:with|have|has)\\s+no|missing)\\s+(?
 const ageRange = /\b(?:(?:aged?|ages)\s+)?between\s+(?:ages?\s+)?(\d+)\s+and\s+(\d+)(?:\s+years? old)?\b|\b(?:aged?|ages)\s*:?\s*(\d+)\s*(?:–|-|to)\s*(\d+)(?:\s+years? old)?\b/gi
 const ageLimit = /\b(?:aged?|ages)\s*:?\s*(?:(at least|at most|over|under|older than|younger than|more than|less than|exactly|>=|<=|>|<|=)\s*)?(-?\d+(?:\.\d+)?)(?:\s+years? old)?\b/gi
 const floorExpression = /\b(?:(ground|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|\d+)(?:st|nd|rd|th)?\s+floor|floor\s*:?\s*(-?\d+))\b/gi
-const explicit = /\b(chinese name|english name|student id|school year|nationality|country|room(?: number)?|class|major|track|gender|nickname|alias|name|birthday|year|id)\s*(?::\s*|\s+(?:is\s+)?)(?:"([^"]+)"|([^\s,"]+))/gi
+const explicit = /(?<![\p{L}\p{N}])(国籍|性别|班级|入学年份|专业|方向|中文名|英文名|昵称|生日|出生年份|birth year|entry cohort|cohort|academic track|domestic|phone|nicknames|chinese name|english name|student id|school year|nationality|country|room(?: number)?|class|major|track|gender|nickname|alias|name|birthday|year|id)\s*(?::\s*|\s+(?:is\s+)?)(?:"([^"]+)"|([^\s,"]+))/giu
 const genderPattern = new RegExp('(?:^|(?<=\\s))(' + genderGroups.flat().join('|') + ')(?=\\s|$)', 'gi')
-const connector = /"[^"]*"|\bbetween\s+(?:ages?\s+)?\d+\s+and\s+\d+\b|\b(?:and|or|not)\b/gi
+const connector = /[()]|"[^"]*"|\bbetween\s+(?:ages?\s+)?\d+\s+and\s+\d+\b|\b(?:and|or|not)\b/gi
 
 function fieldValue(person, field, today) {
   if (field === 'birthDate') return recordedAge(person, today)
@@ -280,7 +284,7 @@ function ageTest(today, predicate) {
   }
 }
 
-function partsOf(text, people, today) {
+function partsOf(text, people, today, {administrator, custom = []}) {
   const parts = []
   let rest = text
   const consume = (pattern, interpret) => {
@@ -291,16 +295,29 @@ function partsOf(text, people, today) {
       if (source.startsWith('"')) return source
       const part = interpret(...args)
       if (!part) return source
-      parts.push(part)
+      parts.push({ ...part, position: args.at(-2) })
       return ' '.repeat(source.length)
     })
   }
   const invalid = (source, message) => ({ source, message })
-  const compare = (source, field, value, label = source) => atom(source, label, person => {
+  const compare = (source, field, value, label = source) => ({
+    key: field, value: normalize(categoryLabel(field, value)),
+    description: ({country:'Country', year:'School year', group:'Class', gender:'Gender', major:'Major', track:'Track'})[field]
+      ? ({country:'Country', year:'School year', group:'Class', gender:'Gender', major:'Major', track:'Track'})[field] + ' = ' + categoryLabel(field,value) : label,
+    ...atom(source, label, person => {
     const actual = fieldValue(person, field, today)
     return actual === null ? null : normalize(categoryLabel(field, actual)) === normalize(categoryLabel(field, value))
+    })
   })
 
+  consume(/custom\s+"([^"]+)"\s*:\s*(?:"([^"]+)"|([^\s,"]+))/gi, (source, name, quoted, bare) => {
+    const fields = custom.filter(f => normalize(f.name) === normalize(name))
+    if (fields.length !== 1) return invalid(source, 'Unsupported or ambiguous shared field “' + name + '”.')
+    const [{id, kind}] = fields
+    const value = quoted ?? bare
+    if (!validField(value, kind)) return invalid(source, 'Invalid ' + kind + ' value for ' + name + '.')
+    return compare(source, id, value)
+  })
   consume(missing, (source, name) => atom(source, 'Missing ' + normalize(name).replace(/^chinese\b/, 'Chinese').replace(/^english\b/, 'English'), person =>
     fieldValue(person, missingFields[normalize(name)], today) === null))
   consume(ageRange, (source, a, b, c, d) => {
@@ -342,10 +359,8 @@ function partsOf(text, people, today) {
     const name = normalize(label)
     const key = ({ 'room number': 'room', nationality: 'country', 'chinese name': 'cn', 'english name': 'name' })[name] ?? aliases[name]
     const value = quoted ?? unquoted
-    // In natural text, let the directory dictionary handle unlabelled multiword values.
-    if (!source.includes(':') && !quoted && ['major', 'track', 'country', 'gender', 'name', 'cn', 'nicknames'].includes(key)) {
-      if (!(name === 'nationality' || (key === 'gender' && genderGroups.flat().includes(normalize(value))))) return null
-    }
+    if (key === 'phone' && !administrator) return invalid(source, 'Permission denied for phone.')
+    if (key === 'birthYear' && !/^\d{4}$/.test(value)) return invalid(source, 'Enter a four-digit birth year.')
     if (key === 'birthday') return birthday(source, value)
     if (key === 'room') {
       const digits = /^-?\d+$/.test(value)
@@ -368,9 +383,12 @@ function partsOf(text, people, today) {
       return invalid(source, 'Use male or female for gender.')
     return compare(source, key, value, key === 'group' ? 'Class ' + value : source)
   })
+  consume(/(?<!\S)ME(?!\S)/g, source => atom(source, 'Mechanical Engineering (major or track)', person =>
+    [person.major, person.track].some(v => categoryLabel('major', v) === 'Mechanical Engineering')))
   consume(genderPattern, (source, value) => compare(source, 'gender', value, categoryLabel('gender', value)))
-  const demonyms = new RegExp('\\b(' + Object.keys(countries).join('|') + ')\\b', 'gi')
-  consume(demonyms, (source, value) => compare(source, 'country', value, countries[normalize(value)]))
+  const demonyms = new RegExp('(?<!\\S)(' + [...Object.keys(countries), ...Object.values(countries)].join('|') + ')(?!\\S)', 'gi')
+  consume(demonyms, (source, value) => compare(source, 'country', value, countryName(value)))
+  if (rest.includes(':')) return [invalid(rest, 'Unsupported field or missing value in “' + rest.trim() + '”.')]
   rest = rest.trim()
   if (rest && tokens(rest).some(token => !fillers.has(token))) {
     if (/(?:^|\s)\d{3}(?=\s|$)/.test(rest)) {
@@ -388,10 +406,10 @@ function partsOf(text, people, today) {
     if (legacy.unknown.length) return [invalid(rest, 'No recognized criteria for “' + legacy.unknown.join(', ') + '”. See Help for supported searches.')]
     if (legacy.terms.length) parts.push(atom(rest, legacy.terms.join(' · '), legacy.test))
   }
-  return parts
+  return parts.sort((a,b) => a.position - b.position)
 }
 
-export function profileSearch(raw, people, today = shanghaiDay(new Date())) {
+export function profileSearch(raw, people, today = shanghaiDay(new Date()), options = {}) {
   const text = raw.trim().replace(/[?？!]+$/, '').replace(/[“”]/g, '"')
   const exact = exactPeople(people, text.replace(/^"|"$/g, ''))
   if (exact.length) return { test: person => exact.includes(person), terms: [text] }
@@ -399,20 +417,13 @@ export function profileSearch(raw, people, today = shanghaiDay(new Date())) {
   if (!query) return { test: () => true, terms: [] }
   const fail = message => ({ test: () => false, terms: [], message })
   if ((query.match(/"/g)?.length ?? 0) % 2) return fail('Close the quoted search value.')
-  if (/[()]/.test(query.replace(/"[^"]*"/g, '')) && /\b(?:and|or|not)\b/i.test(text))
-    return fail('Parentheses are unavailable. AND conditions are evaluated before OR.')
-
-  const clauses = [[]]
-  let offset = 0, negative = false, afterOperator = false
+  const input = []
+  let offset = 0
   function append(end) {
-    const parts = partsOf(query.slice(offset, end).trim(), people, today)
+    const parts = partsOf(query.slice(offset,end).trim(), people, today, options)
     const issue = parts.find(part => part.message)
     if (issue) return issue.message
-    if (!parts.length && afterOperator) return 'Enter a filter after AND, OR or NOT.'
-    if (parts.length && negative && parts.length !== 1)
-      return 'Use NOT with one filter at a time. Separate other filters with AND.'
-    clauses.at(-1).push(...parts.map(part => ({ ...part, negative })))
-    return null
+    input.push(...parts)
   }
   const literalPhrases = [...majorGroups.flat(), ...people.flatMap(person => [person.major, person.track, person.country])]
     .filter(value => value && /\b(?:and|or|not)\b/i.test(value)).map(value => value.toLowerCase())
@@ -427,25 +438,32 @@ export function profileSearch(raw, people, today = shanghaiDay(new Date())) {
   }
   for (const match of query.matchAll(connector)) {
     const op = normalize(match[0])
-    if (!['and', 'or', 'not'].includes(op) || isInsideLiteral(match)) continue
+    if (!['(', ')', 'and', 'or', 'not'].includes(op) || isInsideLiteral(match)) continue
     const error = append(match.index)
     if (error) return fail(error)
-    if (op !== 'not' && !clauses.at(-1).length) return fail('Enter a filter before ' + op.toUpperCase() + '.')
-    if (op === 'or') clauses.push([])
-    negative = op === 'not'
-    afterOperator = op === 'not' || !/^\s*not\b/i.test(query.slice(match.index + match[0].length))
+    input.push(op)
     offset = match.index + match[0].length
   }
   const error = append(query.length)
   if (error) return fail(error)
-  const terms = clauses.flatMap(parts => parts.map(part => (part.negative ? 'NOT ' : '') + part.label))
-  const chips = clauses.flatMap((parts, clause) => parts.map((part, index) => ({
-    label: (clause > 0 && index === 0 ? 'OR ' : '') + (part.negative ? 'NOT ' : '') + part.label,
-    query: clauses.map((group, groupIndex) => group.filter(item => groupIndex !== clause || item !== part)
-      .map(item => (item.negative ? 'NOT ' : '') + item.source).join(' AND ')).filter(Boolean).join(' OR '),
-  })))
-  return {
-    test: person => clauses.some(parts => parts.length && parts.every(part => part.test(person) === !part.negative)),
-    terms, chips,
+  if (!input.length) return fail('No recognized criteria. Enter a profile filter.')
+  try {
+    const tree = expression(input)
+    const chips = input.flatMap((part,i) => part.test ? [{
+      label: (input[i-1] === 'or' ? 'OR ' : input[i-1] === 'not' ? 'NOT ' : '') + part.label,
+      query: describe(tree,part),
+    }] : [])
+    const seen = new Map()
+    function conflict(node) {
+      if (node.op === 'and') return conflict(node.left) || conflict(node.right)
+      if (!node.key) return false
+      if (seen.has(node.key) && seen.get(node.key) !== node.value) return true
+      seen.set(node.key,node.value)
+      return false
+    }
+    return { tree, description:describe(tree), conflict:conflict(tree),
+      test: person => evaluate(tree,person) === true, terms: chips.map(c => c.label), chips }
+  } catch (error) {
+    return fail(error.message)
   }
 }

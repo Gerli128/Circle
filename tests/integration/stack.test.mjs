@@ -118,6 +118,36 @@ test('authentication, HttpOnly session, origin checks, rotation, logout and sign
   assert.equal((await snapshot(revoked)).error?.code, 'PT403')
 })
 
+test('idle authorization survives rotation, isolates devices and rejects stale reports', async () => {
+  const api = (input, cookie = '') => fetch(origin+'/api/session', {
+    method: 'POST', headers: { Origin: origin, 'Content-Type':'application/json', Cookie: cookie },
+    body: JSON.stringify(input),
+  })
+  const login = await api({ action:'login', email:users.editor.email, password })
+  const { accessToken, idle } = await login.json()
+  const device = createClient(url, key, { accessToken: async () => accessToken })
+  const activity = previous => device.rpc('circle_idle', { previous })
+  const next = await activity(idle.version)
+  assert.ifError(next.error)
+  assert.notEqual(next.data.version, idle.version)
+  assert.equal((await activity(next.data.version)).data.version, next.data.version)
+  await pause(1050)
+  assert.equal((await activity(idle.version)).data.version, next.data.version)
+  const refresh = await api({action:'refresh'}, login.headers.get('set-cookie').split(';')[0])
+  assert.equal((await refresh.json()).idle.version, next.data.version)
+  const aged = await db.query(`update circle_private.session_activity
+    set last_input=clock_timestamp()-interval '300 seconds' where session_id=$1
+    returning last_input::text`, [idle.id])
+  assert.equal((await activity(aged.rows[0].last_input)).data, null)
+  assert.equal((await device.rpc('circle_session_current')).data, false)
+  assert.equal((await snapshot(device)).error.code, 'PT403')
+  assert.ok((await save(device, {})).error)
+  assert.deepEqual((await device.from('circle_revision').select('*')).data, [])
+  assert.equal((await api({action:'refresh'}, refresh.headers.get('set-cookie').split(';')[0])).status,401)
+  assert.ifError((await snapshot(users.editor.client)).error)
+  assert.ifError((await snapshot(users.administrator.client)).error)
+})
+
 test('schema, approval, roles and RLS enforce restrictions in database and storage', async () => {
   const { editor, viewer, administrator, pending } = users
   const rls = await db.query(`select relname,relrowsecurity from pg_class

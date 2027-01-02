@@ -1,3 +1,6 @@
+import { sheetLayout } from './sheet-layout.mjs'
+import { grid, wireGrid } from './sheet-grid.mjs'
+import { sortProfiles, promoteSort, removeSort, profileDisposition, validField } from './sheet.mjs'
 import { mountNetwork } from './network.mjs'
 import { help } from './help.mjs'
 import { isCohortComparison, structuredSearch } from './search.mjs'
@@ -37,8 +40,6 @@ export function mountDirectory({
     view = 'Cards',
     query = '',
     filters = {},
-    order = 'name',
-    direction = 1,
     focusId = ''
   const fields = {
     name: 'Name',
@@ -397,8 +398,20 @@ export function mountDirectory({
       }
     }
   }
-  const tableKeys = [...Object.keys(fields).filter(key => key !== 'nicknames'), 'newNote', 'nicknames']
-  // Only page the DOM. Validation, paste and the save transaction use the whole draft.
+  let stack = [], custom = [], trash = [], batch = false, visible = [], rows = []
+  const selected = new Set()
+  const kinds = () => Object.fromEntries(custom.map(f=>[f.id,f.kind]))
+  const names = () => ({...fields,...Object.fromEntries(custom.map(f=>[f.id,f.name]))})
+  const sheetLabels = () => ({...names(),age:'Age',newNote:'Append note'})
+  const layout = sheetLayout({userId,esc,show,modal,redraw:draw,report,
+    manage: administrator ? item => {
+      if (draft) return
+      if (item.operation==='upsert' && (!item.name || /\p{Cc}/u.test(item.name) ||
+        Object.entries({...sheetLabels(),phone:'Phone',roomAlias:'Room',notes:'Notes',id:'ID',nickname:'Nickname'})
+          .some(([key,name])=>key!==item.id && norm(name)===norm(item.name))))
+        return alert('Choose a unique, non-empty column name.')
+      save(people,links,null,false,[],undefined,groups,{people:[],fields:[item]})
+    } : null})
   const pageSize = 50
   let offset = 0
   let rowErrors = ''
@@ -414,141 +427,139 @@ export function mountDirectory({
   }
   function enterTableEdit() {
     rowErrors = ''
-    draft = match().map((p) => ({ ...p }))
+    batch = false
+    draft = new Map(people.map(p=>[p.id,{...p}]))
     home()
   }
   function leaveTableEdit() {
     draft = null
+    selected.clear()
     flush()
     home()
   }
+  function newRow() {
+    const row = {id:newId(),name:''}
+    draft.set(row.id,row)
+    return row
+  }
   function appendRow() {
-    offset = pageStart(draft.length)
-    draft.push({ id: newId(), name: '' })
+    batch = true
+    const row = newRow()
+    offset = pageStart(rows.length)
     draw()
-    document.querySelector('.editgrid tbody tr:last-child input')?.focus()
+    focusCell(row.id,'name')
   }
-  function saveTable() {
-    const trimmed = draft.map((p) => ({
-      ...p,
-      ...Object.fromEntries(tableKeys.map((k) => [k, (p[k] || '').trim()])),
-    }))
-    // Keep filtered-out people in the diff baseline and check their IDs too.
-    const editing = new Set(trimmed.map((p) => p.id))
-    const untouched = people.filter((p) => !editing.has(p.id))
-    rowErrors = validateRows(trimmed, untouched)
-    $('rowErrors').textContent = rowErrors
-    if (rowErrors) return
-    const existing = new Set(people.map((p) => p.id))
-    const ps = trimmed.filter(
-      (p) => existing.has(p.id) || tableKeys.some((k) => p[k]),
-    )
-    save([...untouched, ...ps], links, null, true)
-  }
-  function tableEditor() {
-    return (
-      '<div id=rowErrors aria-live=polite>' +
-      esc(rowErrors) +
-      '</div>' +
-      pager(draft.length) +
-      '<div class=row><span class=grow>' +
-      draft.length +
-      ' rows · edits are staged until saved</span><button data-action="appendRow">＋ Row</button><button data-action="leaveTableEdit">Cancel</button><button class=primary data-action="saveTable">Save changes</button></div><div class="scroll editgrid"><table><thead><tr><th>#</th>' +
-      tableKeys
-        .map((k) => '<th>' + esc(fields[k] || 'Append note') + '</th>')
-        .join('') +
-      '</tr></thead><tbody>' +
-      draft
-        .slice(offset, offset + pageSize)
-        .map(
-          (p, index) =>
-            '<tr><td>' +
-            (offset + index + 1) +
-            '</td>' +
-            tableKeys
-              .map(
-                (k, j) =>
-                  '<td><input aria-label="' +
-                  esc(
-                    (fields[k] || 'Append note') +
-                      ' row ' +
-                      (offset + index + 1),
-                  ) +
-                  '" data-r="' +
-                  (offset + index) +
-                  '" data-c="' +
-                  j +
-                  '" value="' +
-                  esc(p[k]) +
-                  '"></td>',
-              )
-              .join('') +
-            '</tr>',
-        )
-        .join('') +
-      '</tbody></table></div><p class=muted>Paste a block of cells from Sheets or Excel starting at any cell. New rows are added automatically.</p>'
-    )
-  }
-  function wireGrid(root) {
-    root.oninput = (e) => {
-      let el = e.target
-      if (el.dataset.r !== undefined)
-        draft[Number(el.dataset.r)][tableKeys[Number(el.dataset.c)]] = el.value
-    }
-    root.onpaste = (e) => {
-      let el = e.target
-      if (el.dataset.r === undefined) return
-      let txt = e.clipboardData.getData('text/plain')
-      if (!/[\t\r\n]/.test(txt)) return
-      e.preventDefault()
-      let r = Number(el.dataset.r),
-        c = Number(el.dataset.c),
-        rows
-      try {
-        rows = clipboardRows(txt)
-      } catch (error) {
-        $('rowErrors').textContent = error.message
-        return
-      }
-      if (rows.some((row) => row.length > tableKeys.length - c))
-        return alert('Pasted cells exceed the available columns.')
-      rows.forEach((row, i) => {
-        while (draft.length <= r + i) draft.push({ id: newId(), name: '' })
-        row.forEach((value, j) => (draft[r + i][tableKeys[c + j]] = value))
-      })
+  function focusCell(id,key) {
+    const index = rows.findIndex(p=>p.id===id)
+    if (index<0) return report('Saved. The edited row is outside the current filter.')
+    if (pageStart(index)!==offset) {
+      offset=pageStart(index)
       draw()
-      root.querySelector('[data-r="' + r + '"][data-c="' + c + '"]')?.focus()
     }
-    root.onkeydown = (e) => {
-      let el = e.target
-      if (el.dataset.r === undefined || !['Enter', 'Tab'].includes(e.key))
-        return
-      let r = +el.dataset.r,
-        c = +el.dataset.c
-      if (e.key === 'Enter') {
-        r += e.shiftKey ? -1 : 1
-      } else {
-        c += e.shiftKey ? -1 : 1
-        if (c >= tableKeys.length) {
-          c = 0
-          r++
-        }
-        if (c < 0) {
-          c = tableKeys.length - 1
-          r--
-        }
-      }
-      if (r >= 0 && r < draft.length && pageStart(r) !== offset) {
-        offset = pageStart(r)
+    const el=$('results').querySelector(`[data-r="${index}"][data-field="${key}"]`)
+    el?.focus()
+    el?.scrollIntoView({block:'nearest',inline:'nearest'})
+  }
+  function fieldError(p) {
+    for (const {id,kind,name} of custom)
+      if (!validField(p[id],kind)) return name+' · '+({
+        number:'Use up to 12 digits and 6 decimal places.',
+        date:'Use a valid YYYY-MM-DD date.',
+        text:'Use one line of up to 500 characters.'
+      })[kind]
+    return ''
+  }
+  async function saveTable(continueEditing = false) {
+    const keys = [...Object.keys(names()),'newNote']
+    // Validate visible rows first so error numbers correspond to their current sort.
+    const shown = new Set(rows.map(p=>p.id))
+    const original = new Map(people.map(p=>[p.id,p]))
+    const hidden = [...draft.values()].filter(p=>!shown.has(p.id))
+    const changed = hidden.filter(p=>keys.some(k=>(p[k]??'')!==(original.get(p.id)?.[k]??'')))
+    const trimmed = [...rows,...changed].map(p=>({...p,
+      ...Object.fromEntries(keys.map(k=>[k,(p[k]||'').trim()]))}))
+    const editing = new Set(trimmed.map(p=>p.id))
+    const untouched = people.filter(p=>!editing.has(p.id))
+    rowErrors = [validateRows(trimmed,untouched),...trimmed.map((p,i)=>{
+      const problem = fieldError(p)
+      return problem && 'Row '+(i+1)+' · '+problem
+    })].filter(Boolean).join('\n')
+    if (rowErrors && changed.length) rowErrors+='\nClear filters to review hidden edits.'
+    $('rowErrors').textContent = rowErrors
+    if (rowErrors) return false
+    const ps = trimmed.filter(p=>original.has(p.id)||keys.some(k=>p[k]))
+    const saved = await save([...untouched,...ps],links,null,true,[],undefined,groups,undefined,continueEditing)
+    if (!saved && draft && !closed && saveRejected)
+      for (const input of app.querySelectorAll('.pending')) input.className='rejected'
+    return saved
+  }
+  async function navigate(id,key,el) {
+    if (draft && !batch && app.querySelector('.sheet .pending')) {
+      const saved = await saveTable(true)
+      if (closed || waitingForRevision!==undefined) return
+      if (!saved) { el.focus(); return }
+      enterTableEdit()
+    }
+    focusCell(id,key)
+  }
+  function disposeProfiles(ids,restore=false) {
+    if (!administrator || !ids.length || draft) return
+    if (!restore && !confirm('Move '+ids.length+' profile(s) to Trash? Related records and student IDs are kept indefinitely. Administrators can restore them.')) return
+    save(people,links,null,false,[],undefined,groups,profileDisposition(ids,restore))
+  }
+  function openTrash() {
+    show('<h2>Trash</h2><p>Profiles and related records stay here indefinitely. Their student IDs remain reserved.</p>'+
+      trash.map(p=>`<div class=row><span class=grow>${esc(p.name)} · ${esc(p.sid||p.id)} · ${esc(p.deleted_at.slice(0,10))}</span>
+        <button data-action="restore" data-id="${esc(p.id)}">Restore</button></div>`).join(''))
+  }
+  function drawTable(root) {
+    const original = new Map(people.map(p=>[p.id,p]))
+    const current = match()
+    rows = draft ? current.map(p=>draft.get(p.id)) : current
+    if (stack.length) rows=sortProfiles(rows,stack,kinds())
+    if (draft) rows.push(...[...draft.values()].filter(p=>!original.has(p.id)))
+    const names = sheetLabels()
+    visible=layout.reconcile(names,custom)
+    for (const id of selected) if (!rows.some(p=>p.id===id)) selected.delete(id)
+    $('filterCount').textContent = Object.values(filters).filter(Boolean).length || ''
+    const scroll=root.querySelector('.sheet')
+    root.innerHTML = `<div class="row sheet-tools">
+      <span class="grow">${rows.length} of ${people.length} people${selected.size?' · '+selected.size+' selected':''}</span>
+      ${!draft ? '<button data-action="columns">Columns</button>' : ''}
+      ${administrator && !draft ? `<button data-action="trash">Trash (${trash.length})</button>
+        ${selected.size?'<button data-action="deleteRows">Delete selected</button>':''}` : ''}
+      ${draft ? `${selected.size?`<select id="fillKey" aria-label="Fill column">${opts(visible.filter(c=>c.key!=='age').map(c=>[c.key,names[c.key]]))}</select>
+          <button data-action="fill">Fill selected</button>`:''}
+        <button data-action="appendRow">＋ Row</button><button data-action="leaveTableEdit">Cancel</button>
+        <button class="primary" data-action="saveTable">Save changes</button>` : ''}
+      </div>
+      <div class="row sort-stack">${stack.map(({key,direction},i)=>`<button data-action="unsort" data-id="${key}"
+        aria-label="Remove sort ${esc(names[key])}">${i+1} · ${esc(names[key])} ${direction==='asc'?'↑':'↓'} ×</button>`).join('')}
+        ${stack.length?'<button data-action="clearSort">Clear sorting</button>':''}</div>
+      ${pager(rows.length)}
+      <div id="rowErrors" aria-live="polite">${draft?esc(rowErrors):''}</div>
+      <p class="muted">${draft ? (batch?'Batch staged · Review all rows before saving.':'Enter or Tab saves · F2 edits · Esc cancels the cell · Amber marks unsaved changes.')
+        :'Select a heading to sort or drag to reorder. Open a profile by selecting a row.'}</p>
+      ${grid({rows,visible,labels:names,stack,selected,offset,pageSize,esc,editing:!!draft,original,rejected:saveRejected})}`
+    if (scroll) root.querySelector('.sheet').scrollTo(scroll.scrollLeft,scroll.scrollTop)
+    layout.wire(root)
+    wireGrid(root,{rows,visible,original,editing:!!draft,navigate,
+      select(list,checked) {
+        for (const {id} of list) checked?selected.add(id):selected.delete(id)
         draw()
-      }
-      let next = root.querySelector('[data-r="' + r + '"][data-c="' + c + '"]')
-      if (next) {
-        e.preventDefault()
-        next.focus()
-        next.select()
-      }
-    }
+      },
+      stage(block,r,c,keys,list) {
+        batch=true
+        block.forEach((line,i)=>{
+          const row=list[r+i] || newRow()
+          line.forEach((value,j)=>{row[keys[c+j]]=value})
+        })
+      },
+      redraw(r,c) {
+        const id=rows[r].id, key=visible[c].key
+        draw()
+        focusCell(id,key)
+      }})
   }
 
   function home() {
@@ -582,8 +593,7 @@ export function mountDirectory({
               ? '<button class=primary data-action="enterTableEdit">Edit table</button>'
               : '') +
             '</div>' +
-            (!draft
-              ? '<div class=filter-toolbar><input class=search id=q aria-label="Filter people" value="' +
+            '<div class=filter-toolbar><input class=search id=q aria-label="Filter people" value="' +
                 esc(query) +
                 '" placeholder="Filter people…" data-input="query"><details id=filterMenu><summary>Filters <span id=filterCount></span> ▾</summary><div class=filter-panel>' +
                 ['country', 'year', 'gender', 'major', 'track', 'group', 'room']
@@ -605,8 +615,7 @@ export function mountDirectory({
                       '</select></label>',
                   )
                   .join('') +
-                '<button data-action="clearFilters">Clear filters</button></div></details></div>'
-              : '') +
+                '<button data-action="clearFilters">Clear filters</button></div></details></div>' +
             '<div id=results></div>'
           : '<div id=results></div>')
     if ($('commandForm'))
@@ -621,6 +630,7 @@ export function mountDirectory({
     if (draft && !confirm('Discard unsaved table changes?')) return
     draft = null
     flush()
+    selected.clear()
     view = v
     offset = 0
     filters = {}
@@ -664,13 +674,7 @@ export function mountDirectory({
           search.test(p) &&
           Object.entries(filters).every(([k, v]) => !v || p[k] === v),
       )
-      .sort((a, b) =>
-        !a[order]
-          ? Number(!!b[order])
-          : !b[order]
-            ? -1
-            : direction * collator.compare(a[order], b[order]),
-      )
+      .sort((a,b)=>collator.compare(a.name || '',b.name || ''))
   }
   function compareMode() {
     return /^\/?compare(?:\s|$)/i.test(query.trim()) && !isCohortComparison(query)
@@ -764,7 +768,7 @@ export function mountDirectory({
             '</h2><button data-id="' +
             esc(p.id) +
             '" data-action="profile">Open profile</button></div>' +
-            Object.entries(fields)
+            Object.entries(names())
               .filter(([k]) => k !== 'name')
               .map(
                 ([k, label]) =>
@@ -934,49 +938,7 @@ export function mountDirectory({
       return
     }
     if (view === 'Table') {
-      const list = draft ? [] : match()
-      const keys = Object.keys(fields)
-      if ($('filterCount')) {
-        $('filterCount').textContent =
-          Object.values(filters).filter(Boolean).length || ''
-      }
-      if (draft) {
-        root.innerHTML = tableEditor()
-        wireGrid(root)
-        return
-      }
-      root.innerHTML =
-        '<div class=results-head><span>' +
-        list.length +
-        ' of ' +
-        people.length +
-        ' people</span><span>Click a column to sort · select a row to open</span></div>' +
-        pager(list.length) +
-        '<div class=scroll><table><tr>' +
-        keys
-          .map(
-            (k) =>
-              '<th data-action="sort" data-id="' +
-              esc(k) +
-              '" >' +
-              fields[k] +
-              (order === k ? (direction === 1 ? ' ↑' : ' ↓') : '') +
-              '</th>',
-          )
-          .join('') +
-        '</tr>' +
-        list
-          .slice(offset, offset + pageSize)
-          .map(
-            (p) =>
-              '<tr data-action="profile" data-id="' +
-              esc(p.id) +
-              '" >' +
-              keys.map((k) => '<td>' + esc(p[k] || '—') + '</td>').join('') +
-              '</tr>',
-          )
-          .join('') +
-        '</table></div>'
+      drawTable(root)
       return
     }
     network ??= mountNetwork(root, focusId, canEdit, profile, id => edge(null, id), editGroup, groupFocus)
@@ -1072,12 +1034,12 @@ export function mountDirectory({
         '</h2>' +
         editButton +
         '<hr><div class=fields>' +
-        Object.entries(fields)
+        Object.entries(names())
           .filter(([k]) => k !== 'name' || !p.name)
           .map(
             ([k, n]) =>
               '<div><small>' +
-              n +
+              esc(n) +
               '</small><div>' +
               esc(p[k] || '—') +
               '</div></div>',
@@ -1141,11 +1103,11 @@ export function mountDirectory({
       '<h2>' +
         (id ? 'Edit profile' : 'New person') +
         '</h2><form id=editor><div class=fields>' +
-        Object.entries(fields)
+        Object.entries(names())
           .map(
             ([k, n]) =>
               '<label>' +
-              n +
+              esc(n) +
               '<input name="' +
               k +
               '" value="' +
@@ -1229,11 +1191,7 @@ export function mountDirectory({
     }
     if ($('del'))
       $('del').onclick = () => {
-        if (confirm('Delete this person, notes and connections?'))
-          save(
-            people.filter((x) => x !== p),
-            links.filter((l) => l.a !== id && l.b !== id),
-          )
+        disposeProfiles([id])
       }
     $('editor').onsubmit = async (e) => {
       e.preventDefault()
@@ -1242,8 +1200,8 @@ export function mountDirectory({
         ...Object.fromEntries(new FormData(e.target)),
         id: id || crypto.randomUUID(),
       }
-      for (let k in fields) x[k] = x[k].trim()
-      const problem = validateRows([x])
+      for (let k in names()) x[k] = x[k].trim()
+      const problem = validateRows([x]) || fieldError(x)
       if (
         problem ||
         (x.sid && people.some((y) => y !== p && y.sid === x.sid))
@@ -1379,6 +1337,10 @@ export function mountDirectory({
     const focusedProfile = profileId
     revision = next.revision
     baseline = next.people
+    custom = next.fields ?? []
+    trash = next.trash ?? []
+    const available = sheetLabels()
+    stack = stack.filter(rule=>Object.hasOwn(available,rule.key))
     ;({ people, links, groups } = fromSnapshot(next))
     if ($('results') && (!rebuild || view === 'Network')) {
       for (const select of app.querySelectorAll('[data-filter]')) {
@@ -1404,9 +1366,11 @@ export function mountDirectory({
     notes = [],
     photo,
     nextGroups = groups,
+    explicitChanges,
+    stay = false,
   ) {
     if (!canEdit || saving || closed || waitingForRevision !== undefined) return
-    const changes = directoryChanges(
+    const changes = explicitChanges ?? directoryChanges(
       { people, links, groups },
       { people: nextPeople, links: nextLinks, groups: nextGroups },
       administrator,
@@ -1415,9 +1379,10 @@ export function mountDirectory({
     if (Object.values(changes).some((rows) => rows.length > 1000))
       return report('Save at most 1,000 changes of each kind at once.', true)
     if (!Object.values(changes).some((rows) => rows.length)) {
-      if (tableSaved) leaveTableEdit()
+      if (tableSaved && !stay) leaveTableEdit()
       if (modal.open) modal.close()
-      return report('No changes to save.')
+      report('No changes to save.')
+      return true
     }
     saveRejected = false
     saving = true
@@ -1474,7 +1439,7 @@ export function mountDirectory({
     },
     appendRow,
     leaveTableEdit,
-    saveTable,
+    saveTable: () => saveTable(),
     enterTableEdit,
     setView: (element) => setView(element.dataset.view),
     profile: (element) => profile(element.dataset.id),
@@ -1494,12 +1459,26 @@ export function mountDirectory({
       filters = {}
       home()
     },
-    sort: (element) => {
-      offset = 0
-      direction = order === element.dataset.id ? -direction : 1
-      order = element.dataset.id
+    columns: () => layout.open(),
+    trash: openTrash,
+    restore: el => disposeProfiles([el.dataset.id],true),
+    deleteRows: () => disposeProfiles([...selected]),
+    fill: () => {
+      const key=$('fillKey').value
+      const value=prompt('Fill '+sheetLabels()[key]+' on '+selected.size+' rows. Leave blank to clear.')
+      if (value===null) return
+      batch=true
+      for (const id of selected) draft.get(id)[key]=value
       draw()
     },
+    sort: el => {
+      offset=0
+      const key=el.dataset.id
+      stack=promoteSort(stack,key,stack.find(rule=>rule.key===key)?.direction==='asc'?'desc':'asc')
+      draw()
+    },
+    unsort: el => { stack=removeSort(stack,el.dataset.id); draw() },
+    clearSort: () => { stack=[]; draw() },
     focus: (element) => {
       view = 'Network'
       focusId = element.dataset.id

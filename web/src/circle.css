@@ -1103,3 +1103,24 @@ dialog .fields {
 .search-table tbody th { white-space: normal; }
 
 html.concealed #root, html.concealed dialog { display: none !important; }
+
+.sheet { max-height: 62dvh; scroll-padding-top: 49px; }
+.sheet table { table-layout: fixed; border-collapse: separate; border-spacing: 0; }
+.sheet :is(td,th) { overflow: hidden; text-overflow: ellipsis; }
+.sheet th { cursor: pointer; z-index: 1; }
+.sheet td:focus, .sheet th:focus-visible { outline: 2px solid #b9dbff; outline-offset: -2px; }
+.sheet input[data-r] { width: 100%; min-width: 0; text-overflow: ellipsis; }
+.sheet input[data-r]:focus { box-shadow: inset 0 0 0 2px #94c8fc; }
+.sheet input[data-edit]:focus { background: #203629; box-shadow: inset 0 0 0 2px #d7f5a5; }
+.sheet input.pending { background: #41341a; color: #ffe2a7; }
+.sheet input.rejected { background: #482427; color: #ffbcb8; }
+.sheet tr:has(:checked) td { background: #202d32; }
+.sheet input[type=checkbox], .column-list input[type=checkbox] { width: 17px; height: 17px; min-width: 0; vertical-align: middle; accent-color: #d7f5a5; }
+.sheet td:first-child { padding: 8px; }
+.sheet-tools,.sort-stack,#addColumn { margin-block: 12px; }
+.sort-stack button { font-size: 13px; padding: 5px 10px; }
+.column-list .row { border-bottom: 1px solid #292e32; padding-block: 6px; }
+.column-list label { overflow-wrap: anywhere; }
+.column-list input[type=number] { width: 80px; }
+.column-list button { padding: 7px 10px; }
+.sheet-tools select { max-width: 100%; }

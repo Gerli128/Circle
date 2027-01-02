@@ -19,6 +19,7 @@ export function toProfile(person, administrator) {
   const [month, day] = (person.birthday ?? '').split('-')
   return {
     id: person.id,
+    custom: Object.fromEntries(Object.entries(person).filter(([key,value]) => /^[a-f0-9-]{36}$/.test(key) && value?.trim()).map(([key,value]) => [key,value.trim()]).sort()),
     ...row,
     nicknames: labels(person.nicknames).join(', '),
     birth_year: person.birthYear || null,
@@ -43,6 +44,7 @@ export function fromSnapshot(snapshot) {
       const noteRows = notesByPerson.get(row.id) ?? []
       return {
         id: row.id,
+        ...row.custom,
         ...Object.fromEntries(Object.entries(profileFields).map(([key, column]) => [key, row[column] ?? ''])),
         nicknames: (row.nicknames ?? []).join(', '),
         birthday,

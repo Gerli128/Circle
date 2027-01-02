@@ -127,7 +127,7 @@ export async function makeBackup(directory) {
       photographs.push({ key, sha256: await sha(path) })
     }
 
-    const manifest = { version: 3, createdAt: new Date().toISOString(), revision,
+    const manifest = { version: 4, createdAt: new Date().toISOString(), revision,
       sourceUrl: new URL(required('VITE_SUPABASE_URL')).origin,
       databaseSha256: await sha(file), photographs }
     await writeFile(join(work, 'manifest.json'), JSON.stringify(manifest), { mode: 0o600 })
@@ -173,7 +173,7 @@ export async function publishBackup() {
 }
 
 function validateManifest(manifest) {
-  if (![1, 2, 3].includes(manifest.version) || !/^\d+$/.test(manifest.revision) || !hashPattern.test(manifest.databaseSha256) ||
+  if (![1, 2, 3, 4].includes(manifest.version) || !/^\d+$/.test(manifest.revision) || !hashPattern.test(manifest.databaseSha256) ||
       !Array.isArray(manifest.photographs) || manifest.photographs.some(photo =>
         !photoPattern.test(photo.key) || !hashPattern.test(photo.sha256)) ||
       new Set(manifest.photographs.map(photo => photo.key)).size !== manifest.photographs.length) {
@@ -253,7 +253,10 @@ export async function restoreBackup(archive, verifyOnly = false) {
         end $$;
         delete from circle_private.daily_login_settings;
         `+watched.map(table => `alter table ${table} disable trigger user;`).join('\n')+'\n')
-      await writeFile(after, watched.map(table => `alter table ${table} enable trigger user;`).join('\n')+
+      const upgrade = manifest.version < 4
+        ? 'update public.relationships set classifications = circle_private.relationship_labels(tags || array[relationship_type::text]);\n'
+        : ''
+      await writeFile(after, upgrade + watched.map(table => `alter table ${table} enable trigger user;`).join('\n')+
         `\nupdate public.circle_revision set revision = ${manifest.revision} where singleton;\n`)
       databaseLoadStarted = true
       await command('psql', ['-X', '--single-transaction', '--set=ON_ERROR_STOP=1',

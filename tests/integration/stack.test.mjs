@@ -254,7 +254,7 @@ test('two simultaneous sessions synchronize adds, table/profile updates, notes, 
       people: [{ ...profile, room: 'A-253', phone: '000-000-0000', nicknames: 'Alias A, Alias B, alias a' }],
       notes: [{ id: note, operation:'upsert', person_id: personA, note_text:'Fictional note' }],
       relationships: [{ id: link, operation:'upsert', person_a_id: personB, person_b_id: personA,
-        relationship_type:'Friends', closeness:'5', description:'Fictional connection' }],
+        classifications:'Friend, Roommate', description:'Fictional connection' }],
     }))
     assert.equal(updated.people.find(row => row.id === personA).room, 'A-253')
     assert.deepEqual(updated.people.find(row => row.id === personA).nicknames, ['Alias A','Alias B'])
@@ -269,13 +269,14 @@ test('two simultaneous sessions synchronize adds, table/profile updates, notes, 
     assert.equal((await save(editor.client, { people: [{ id: personB, operation:'delete' }] })).error?.code, 'PT403')
 
     const changeLink = { id: link, operation:'upsert', person_a_id:personA, person_b_id:personB,
-      relationship_type:'Conflict', closeness:'2' }
+      classifications:'Conflict', description:'Updated context' }
     const batch = { relationships:[changeLink] }
     assert.equal((await save(viewer.client, batch)).error?.code, 'PT403')
     assert.equal((await save(editor.client, {relationships:[{id:link, operation:'delete'}]})).error?.code, 'PT403')
     const oldRevision = revision
     const edited = await seen(() => successfulSave(editor.client, batch))
-    assert.equal(edited.relationships[0].relationship_type, 'Conflict')
+    assert.deepEqual(updated.relationships[0].classifications, ['Friend','Roommate'])
+    assert.deepEqual(edited.relationships[0].classifications, ['Conflict'])
     assert.equal(edited.relationships[0].author_id, administrator.id)
     const groupA = randomUUID(), groupB = randomUUID()
     const group = (id, name, members) => ({ id, operation:'upsert', name, member_ids: members.join(',') })
@@ -327,7 +328,7 @@ test('two simultaneous sessions synchronize adds, table/profile updates, notes, 
     assert.equal((await save(viewer.client, { groups: [group(groupA,'Denied',[])] })).error?.code, 'PT403')
     assert.equal((await save(editor.client, { groups: [group(groupA,'Stale',[])] }, oldRevision)).error?.code, 'PT409')
     assert.equal((await save(editor.client, { groups: [group(groupA,'Bad member',[randomUUID()])] })).error?.code, '23503')
-    assert.equal((await save(editor.client, { relationships: [{ ...changeLink, id:randomUUID(), tags:'Music' }] })).error?.code, '23505')
+    assert.equal((await save(editor.client, { relationships: [{ ...changeLink, id:randomUUID(), classifications:'Family' }] })).error?.code, '23505')
     const groupChanges = await seen(() => successfulSave(administrator.client, {
       groups: [group(groupA,'Fictional Games',[personB]), {id:groupB,operation:'delete'}],
     }))
@@ -336,12 +337,12 @@ test('two simultaneous sessions synchronize adds, table/profile updates, notes, 
     assert.ok(groupAudit.rows.some(row => row.changed_fields.includes('person_id')))
     await seen(() => successfulSave(editor.client, { groups:[{id:groupA,operation:'delete'}] }))
 
-    assert.equal((await save(administrator.client, {relationships:[{...changeLink, closeness:'5'}]}, oldRevision)).error?.code, 'PT409')
+    assert.equal((await save(administrator.client, {relationships:[{...changeLink, classifications:'Friend'}]}, oldRevision)).error?.code, 'PT409')
     for (const invalid of [
       {id:randomUUID(),person_a_id:personB,person_b_id:personA},
-      {person_b_id:personA}, {person_b_id:randomUUID()}, {closeness:'6'},
+      {person_b_id:personA}, {person_b_id:randomUUID()}, {closeness:'6'}, {classifications:'Friend, Friend'}, {classifications:'Chess'}, {classifications:''},
     ]) assert.ok((await save(editor.client, {relationships:[{...changeLink,...invalid}]})).error)
-    assert.equal((await snapshot(viewer.client)).data.relationships[0].closeness, 2)
+    assert.equal((await snapshot(viewer.client)).data.relationships[0].description, 'Updated context')
 
     const stale = revision
     const changes = { people: [{ ...profile, room:'A-254' }] }

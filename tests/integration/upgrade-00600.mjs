@@ -34,7 +34,7 @@ test('a populated 00600 database keeps its mapping, attempts, data, and verifier
       ($1,'Fictional retained profile','001'),($2,'Fictional friend','002')`, [first,second])
     await db.query("insert into circle_private.person_contacts values ($1,'000-000')",[first])
     await db.query("insert into public.person_notes(person_id,note_text) values ($1,'Fictional note')",[first])
-    await db.query("insert into public.relationships(person_a_id,person_b_id,closeness,tags) values ($1,$2,4,'{Friends}')",[first,second])
+    await db.query("insert into public.relationships(person_a_id,person_b_id,closeness,tags) values ($1,$2,4,'{Friends,Chess,Dating}')",[first,second])
     await db.query("insert into public.circle_groups(id,name) values ($1,'Fictional group')",[group])
     await db.query("insert into public.circle_group_members values ($1,$2),($1,$3)",[group,first,second])
     await db.query(`create or replace function circle_private.verify_daily_password(password text, shanghai_day date)
@@ -49,11 +49,11 @@ test('a populated 00600 database keeps its mapping, attempts, data, and verifier
     for (const name of pending.sort()) await db.query(await readFile(new URL(name, dir), 'utf8'))
 
     assert.deepEqual((await verifier()).rows, before.rows)
-    const retained = await db.query(`select p.custom,p.deleted_at,c.phone,n.note_text,r.closeness,m.group_id
+    const retained = await db.query(`select p.custom,p.deleted_at,c.phone,n.note_text,r.closeness,r.tags,r.classifications,m.group_id
       from public.people p join circle_private.person_contacts c on c.person_id=p.id
       join public.person_notes n on n.person_id=p.id join public.relationships r on r.person_a_id=p.id
       join public.circle_group_members m on m.person_id=p.id where p.id=$1 and r.person_b_id=$2`,[first,second])
-    assert.deepEqual(retained.rows,[{custom:{},deleted_at:null,phone:'000-000',note_text:'Fictional note',closeness:4,group_id:group}])
+    assert.deepEqual(retained.rows,[{custom:{},deleted_at:null,phone:'000-000',note_text:'Fictional note',closeness:4,tags:['Friends','Chess','Dating'],classifications:['Friend','Partner'],group_id:group}])
     const preserved = await db.query(`select a.user_id, t.attempts, m.role,
       (select enabled from circle_private.daily_login_settings where singleton) as enabled,
       circle_private.session_is_current(a.user_id,$1) as old_session_current,
